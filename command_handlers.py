@@ -1,9 +1,5 @@
-import configparser
 import logging
 import random
-import time
-
-from meshtastic import BROADCAST_NUM
 
 from db_operations import (
     add_bulletin, add_mail, delete_mail,
@@ -12,18 +8,20 @@ from db_operations import (
     add_channel, get_channels, get_sender_id_by_mail_id
 )
 from utils import (
-    get_node_id_from_num, get_node_info,
-    get_node_short_name, send_message,
+    get_node_info, get_contact_name, send_message,
     update_user_state
 )
 
-# Read the configuration for menu options
-config = configparser.ConfigParser()
-config.read('config.ini')
+main_menu_items = []
+bbs_menu_items = []
+utilities_menu_items = []
 
-main_menu_items = config['menu']['main_menu_items'].split(',')
-bbs_menu_items = config['menu']['bbs_menu_items'].split(',')
-utilities_menu_items = config['menu']['utilities_menu_items'].split(',')
+
+def configure_menus(config):
+    global main_menu_items, bbs_menu_items, utilities_menu_items
+    main_menu_items = config['menu']['main_menu_items'].split(',')
+    bbs_menu_items = config['menu']['bbs_menu_items'].split(',')
+    utilities_menu_items = config['menu']['utilities_menu_items'].split(',')
 
 
 def build_menu(items, menu_name):
@@ -44,14 +42,8 @@ def build_menu(items, menu_name):
             menu_str += "[M]ail\n"
         elif item.strip() == 'C':
             menu_str += "[C]hannel Dir\n"
-        elif item.strip() == 'J':
-            menu_str += "[J]S8CALL\n"
-        elif item.strip() == 'S':
-            menu_str += "[S]tats\n"
         elif item.strip() == 'F':
             menu_str += "[F]ortune\n"
-        elif item.strip() == 'W':
-            menu_str += "[W]all of Shame\n"
     return menu_str
 
 def handle_help_command(sender_id, interface, menu_name=None):
@@ -63,15 +55,12 @@ def handle_help_command(sender_id, interface, menu_name=None):
             response = build_menu(utilities_menu_items, "🛠️Utilities Menu🛠️")
     else:
         update_user_state(sender_id, {'command': 'MAIN_MENU', 'step': 1})  # Reset to main menu state
-        mail = get_mail(get_node_id_from_num(sender_id, interface))
+        mail = get_mail(sender_id)
         response = build_menu(main_menu_items, f"💾TC² BBS💾 (✉️:{len(mail)})")
     send_message(response, sender_id, interface)
 
 def get_node_name(node_id, interface):
-    node_info = interface.nodes.get(node_id)
-    if node_info:
-        return node_info['user']['longName']
-    return f"Node {node_id}"
+    return get_contact_name(node_id, interface)
 
 
 def handle_mail_command(sender_id, interface):
@@ -92,12 +81,6 @@ def handle_exit_command(sender_id, interface):
     update_user_state(sender_id, None)
 
 
-def handle_stats_command(sender_id, interface):
-    response = "📊Stats Menu📊\nWhat stats would you like to view?\n[N]odes  [H]ardware  [R]oles  E[X]IT"
-    send_message(response, sender_id, interface)
-    update_user_state(sender_id, {'command': 'STATS', 'step': 1})
-
-
 def handle_fortune_command(sender_id, interface):
     try:
         with open('fortunes.txt', 'r') as file:
@@ -110,55 +93,6 @@ def handle_fortune_command(sender_id, interface):
         send_message(decorated_fortune, sender_id, interface)
     except Exception as e:
         send_message(f"Error generating fortune: {e}", sender_id, interface)
-
-
-def handle_stats_steps(sender_id, message, step, interface):
-    message = message.lower().strip()
-    if len(message) == 2 and message[1] == 'x':
-        message = message[0]
-
-    if step == 1:
-        choice = message
-        if choice == 'x':
-            handle_help_command(sender_id, interface)
-            return
-        elif choice == 'n':
-            current_time = int(time.time())
-            timeframes = {
-                "All time": None,
-                "Last 24 hours": 86400,
-                "Last 8 hours": 28800,
-                "Last hour": 3600
-            }
-            total_nodes_summary = []
-
-            for period, seconds in timeframes.items():
-                if seconds is None:
-                    total_nodes = len(interface.nodes)
-                else:
-                    time_limit = current_time - seconds
-                    total_nodes = sum(1 for node in interface.nodes.values() if node.get('lastHeard') is not None and node['lastHeard'] >= time_limit)
-                total_nodes_summary.append(f"- {period}: {total_nodes}")
-
-            response = "Total nodes seen:\n" + "\n".join(total_nodes_summary)
-            send_message(response, sender_id, interface)
-            handle_stats_command(sender_id, interface)
-        elif choice == 'h':
-            hw_models = {}
-            for node in interface.nodes.values():
-                hw_model = node['user'].get('hwModel', 'Unknown')
-                hw_models[hw_model] = hw_models.get(hw_model, 0) + 1
-            response = "Hardware Models:\n" + "\n".join([f"{model}: {count}" for model, count in hw_models.items()])
-            send_message(response, sender_id, interface)
-            handle_stats_command(sender_id, interface)
-        elif choice == 'r':
-            roles = {}
-            for node in interface.nodes.values():
-                role = node['user'].get('role', 'Unknown')
-                roles[role] = roles.get(role, 0) + 1
-            response = "Roles:\n" + "\n".join([f"{role}: {count}" for role, count in roles.items()])
-            send_message(response, sender_id, interface)
-            handle_stats_command(sender_id, interface)
 
 
 def handle_bb_steps(sender_id, message, step, state, interface, bbs_nodes):
@@ -187,10 +121,8 @@ def handle_bb_steps(sender_id, message, step, state, interface, bbs_nodes):
                 handle_bb_steps(sender_id, 'e', 1, state, interface, bbs_nodes)
         elif message.lower() == 'p':
             if board_name.lower() == 'urgent':
-                node_id = get_node_id_from_num(sender_id, interface)
                 allowed_nodes = interface.allowed_nodes
-                logging.info(f"Checking permissions for node_id: {node_id} with allowed_nodes: {allowed_nodes}")  # Debug statement
-                if allowed_nodes and node_id not in allowed_nodes:
+                if allowed_nodes and sender_id not in allowed_nodes:
                     send_message("You don't have permission to post to this board.", sender_id, interface)
                     handle_bb_steps(sender_id, 'e', 1, state, interface, bbs_nodes)
                     return
@@ -198,8 +130,16 @@ def handle_bb_steps(sender_id, message, step, state, interface, bbs_nodes):
             update_user_state(sender_id, {'command': 'BULLETIN_POST', 'step': 4, 'board': board_name})
 
     elif step == 3:
-        bulletin_id = int(message)
-        sender_short_name, date, subject, content, unique_id = get_bulletin_content(bulletin_id)
+        try:
+            bulletin_id = int(message)
+        except ValueError:
+            send_message("Invalid bulletin number. Please try again.", sender_id, interface)
+            return
+        bulletin = get_bulletin_content(bulletin_id)
+        if bulletin is None:
+            send_message("Bulletin not found. Please try again.", sender_id, interface)
+            return
+        sender_short_name, date, subject, content, unique_id = bulletin
         send_message(f"From: {sender_short_name}\nDate: {date}\nSubject: {subject}\n- - - - - - -\n{content}", sender_id, interface)
         board_name = state['board']
         handle_bb_steps(sender_id, 'e', 1, state, interface, bbs_nodes)
@@ -214,14 +154,15 @@ def handle_bb_steps(sender_id, message, step, state, interface, bbs_nodes):
             board = state['board']
             subject = state['subject']
             content = state['content']
-            node_id = get_node_id_from_num(sender_id, interface)
-            node_info = interface.nodes.get(node_id)
+            node_info = interface.contacts.get(sender_id)
             if node_info is None:
                 send_message("Error: Unable to retrieve your node information.", sender_id, interface)
                 update_user_state(sender_id, None)
                 return
-            sender_short_name = node_info['user'].get('shortName', f"Node {sender_id}")
+            sender_short_name = get_contact_name(sender_id, interface)
             unique_id = add_bulletin(board, sender_short_name, subject, content, bbs_nodes, interface)
+            if board.lower() == "urgent":
+                interface.announce_urgent()
             send_message(f"Your bulletin '{subject}' has been posted to {board}.\n(╯°□°)╯📄📌[{board}]", sender_id, interface)
             handle_bb_steps(sender_id, 'e', 1, state, interface, bbs_nodes)
         else:
@@ -238,7 +179,7 @@ def handle_mail_steps(sender_id, message, step, state, interface, bbs_nodes):
     if step == 1:
         choice = message.lower()
         if choice == 'r':
-            sender_node_id = get_node_id_from_num(sender_id, interface)
+            sender_node_id = sender_id
             mail = get_mail(sender_node_id)
             if mail:
                 send_message(f"You have {len(mail)} mail messages. Select a message number to read:", sender_id, interface)
@@ -249,20 +190,20 @@ def handle_mail_steps(sender_id, message, step, state, interface, bbs_nodes):
                 send_message("There are no messages in your mailbox.📭", sender_id, interface)
                 update_user_state(sender_id, None)
         elif choice == 's':
-            send_message("What is the Short Name of the node you want to leave a message for?", sender_id, interface)
+            send_message("What is the contact name or full public key of the recipient?", sender_id, interface)
             update_user_state(sender_id, {'command': 'MAIL', 'step': 3})
         elif choice == 'x':
             handle_help_command(sender_id, interface)
 
     elif step == 2:
-        mail_id = int(message)
         try:
-            sender_node_id = get_node_id_from_num(sender_id, interface)
+            mail_id = int(message)
+            sender_node_id = sender_id
             sender, date, subject, content, unique_id = get_mail_content(mail_id, sender_node_id)
             send_message(f"Date: {date}\nFrom: {sender}\nSubject: {subject}\n{content}", sender_id, interface)
             send_message("What would you like to do with this message?\n[K]eep  [D]elete  [R]eply", sender_id, interface)
             update_user_state(sender_id, {'command': 'MAIL', 'step': 4, 'mail_id': mail_id, 'unique_id': unique_id, 'sender': sender, 'subject': subject, 'content': content})
-        except TypeError:
+        except (TypeError, ValueError):
             logging.info(f"Node {sender_id} tried to access non-existent message")
             send_message("Mail not found", sender_id, interface)
             update_user_state(sender_id, None)
@@ -274,22 +215,21 @@ def handle_mail_steps(sender_id, message, step, state, interface, bbs_nodes):
             send_message("I'm unable to find that node in my database.", sender_id, interface)
             handle_mail_command(sender_id, interface)
         elif len(nodes) == 1:
-            recipient_id = nodes[0]['num']
+            recipient_id = nodes[0]['public_key']
             recipient_name = get_node_name(recipient_id, interface)
             send_message(f"What is the subject of your message to {recipient_name}?\nKeep it short.", sender_id, interface)
             update_user_state(sender_id, {'command': 'MAIL', 'step': 5, 'recipient_id': recipient_id})
         else:
             send_message("There are multiple nodes with that short name. Which one would you like to leave a message for?", sender_id, interface)
             for i, node in enumerate(nodes):
-                send_message(f"[{i}] {node['longName']}", sender_id, interface)
+                send_message(f"[{i}] {node['name']}\nKey: {node['public_key']}", sender_id, interface)
             update_user_state(sender_id, {'command': 'MAIL', 'step': 6, 'nodes': nodes})
 
     elif step == 4:
         if message.lower() == "d":
             unique_id = state['unique_id']
-            sender_node_id = get_node_id_from_num(sender_id, interface)
-            delete_mail(unique_id, sender_node_id, bbs_nodes, interface)
-            send_message("The message has been deleted 🗑️", sender_id, interface)
+            deleted = delete_mail(unique_id, sender_id, bbs_nodes, interface)
+            send_message("The message has been deleted 🗑️" if deleted else "Mail not found.", sender_id, interface)
             update_user_state(sender_id, None)
         elif message.lower() == "r":
             sender = state['sender']
@@ -305,9 +245,16 @@ def handle_mail_steps(sender_id, message, step, state, interface, bbs_nodes):
         update_user_state(sender_id, {'command': 'MAIL', 'step': 7, 'recipient_id': state['recipient_id'], 'subject': subject, 'content': ''})
 
     elif step == 6:
-        selected_node_index = int(message)
+        try:
+            selected_node_index = int(message)
+        except ValueError:
+            send_message("Invalid contact number. Please try again.", sender_id, interface)
+            return
+        if not 0 <= selected_node_index < len(state['nodes']):
+            send_message("Invalid contact number. Please try again.", sender_id, interface)
+            return
         selected_node = state['nodes'][selected_node_index]
-        recipient_id = selected_node['num']
+        recipient_id = selected_node['public_key']
         recipient_name = get_node_name(recipient_id, interface)
         send_message(f"What is the subject of your message to {recipient_name}?\nKeep it short.", sender_id, interface)
         update_user_state(sender_id, {'command': 'MAIL', 'step': 5, 'recipient_id': recipient_id})
@@ -315,15 +262,19 @@ def handle_mail_steps(sender_id, message, step, state, interface, bbs_nodes):
     elif step == 7:
         if message.lower() == "end":
             if 'reply_to_mail_id' in state:
-                recipient_id = get_sender_id_by_mail_id(state['reply_to_mail_id'])  # Get the sender ID from the mail ID
+                recipient_id = get_sender_id_by_mail_id(state['reply_to_mail_id'], sender_id)
+                if recipient_id is None:
+                    send_message("The original sender's MeshCore identity is unavailable.", sender_id, interface)
+                    update_user_state(sender_id, None)
+                    return
             else:
                 recipient_id = state.get('recipient_id')
             subject = state['subject']
             content = state['content']
             recipient_name = get_node_name(recipient_id, interface)
 
-            sender_short_name = get_node_short_name(get_node_id_from_num(sender_id, interface), interface)
-            unique_id = add_mail(get_node_id_from_num(sender_id, interface), sender_short_name, recipient_id, subject, content, bbs_nodes, interface)
+            sender_short_name = get_contact_name(sender_id, interface)
+            unique_id = add_mail(sender_id, sender_short_name, recipient_id, subject, content, bbs_nodes, interface)
             send_message(f"Mail has been posted to the mailbox of {recipient_name}.\n(╯°□°)╯📨📬", sender_id, interface)
 
             notification_message = f"You have a new mail message from {sender_short_name}. Check your mailbox by responding to this message with CM."
@@ -341,19 +292,6 @@ def handle_mail_steps(sender_id, message, step, state, interface, bbs_nodes):
         else:
             send_message("Okay, feel free to send another command.", sender_id, interface)
             update_user_state(sender_id, None)
-
-
-def handle_wall_of_shame_command(sender_id, interface):
-    response = "Devices with battery levels below 20%:\n"
-    for node_id, node in interface.nodes.items():
-        metrics = node.get('deviceMetrics', {})
-        battery_level = metrics.get('batteryLevel', 101)
-        if battery_level < 20:
-            long_name = node['user']['longName']
-            response += f"{long_name} - Battery {battery_level}%\n"
-    if response == "Devices with battery levels below 20%:\n":
-        response = "No devices with battery levels below 20% found."
-    send_message(response, sender_id, interface)
 
 
 def handle_channel_directory_command(sender_id, interface):
@@ -387,11 +325,18 @@ def handle_channel_directory_steps(sender_id, message, step, state, interface):
             update_user_state(sender_id, {'command': 'CHANNEL_DIRECTORY', 'step': 3})
 
     elif step == 2:
-        channel_index = int(message)
+        try:
+            channel_index = int(message)
+        except ValueError:
+            send_message("Invalid channel number. Please try again.", sender_id, interface)
+            return
         channels = get_channels()
         if 0 <= channel_index < len(channels):
             channel_name, channel_url = channels[channel_index]
             send_message(f"Channel Name: {channel_name}\nChannel URL:\n{channel_url}", sender_id, interface)
+        else:
+            send_message("Invalid channel number. Please try again.", sender_id, interface)
+            return
         handle_channel_directory_command(sender_id, interface)
 
     elif step == 3:
@@ -424,11 +369,11 @@ def handle_send_mail_command(sender_id, message, interface, bbs_nodes):
                          interface)
             return
 
-        recipient_id = nodes[0]['num']
+        recipient_id = nodes[0]['public_key']
         recipient_name = get_node_name(recipient_id, interface)
-        sender_short_name = get_node_short_name(get_node_id_from_num(sender_id, interface), interface)
+        sender_short_name = get_contact_name(sender_id, interface)
 
-        unique_id = add_mail(get_node_id_from_num(sender_id, interface), sender_short_name, recipient_id, subject,
+        unique_id = add_mail(sender_id, sender_short_name, recipient_id, subject,
                              content, bbs_nodes, interface)
         send_message(f"Mail has been sent to {recipient_name}.", sender_id, interface)
 
@@ -442,7 +387,7 @@ def handle_send_mail_command(sender_id, message, interface, bbs_nodes):
 
 def handle_check_mail_command(sender_id, interface):
     try:
-        sender_node_id = get_node_id_from_num(sender_id, interface)
+        sender_node_id = sender_id
         mail = get_mail(sender_node_id)
         if not mail:
             send_message("You have no new messages.", sender_id, interface)
@@ -471,7 +416,7 @@ def handle_read_mail_command(sender_id, message, state, interface):
             return
 
         mail_id = mail[message_number][0]
-        sender_node_id = get_node_id_from_num(sender_id, interface)
+        sender_node_id = sender_id
         sender, date, subject, content, unique_id = get_mail_content(mail_id, sender_node_id)
         response = f"Date: {date}\nFrom: {sender}\nSubject: {subject}\n\n{content}"
         send_message(response, sender_id, interface)
@@ -493,9 +438,8 @@ def handle_delete_mail_confirmation(sender_id, message, state, interface, bbs_no
 
         if choice == 'd':
             unique_id = state['unique_id']
-            sender_node_id = get_node_id_from_num(sender_id, interface)
-            delete_mail(unique_id, sender_node_id, bbs_nodes, interface)
-            send_message("The message has been deleted 🗑️", sender_id, interface)
+            deleted = delete_mail(unique_id, sender_id, bbs_nodes, interface)
+            send_message("The message has been deleted 🗑️" if deleted else "Mail not found.", sender_id, interface)
             update_user_state(sender_id, None)
         elif choice == 'r':
             sender = state['sender']
@@ -519,9 +463,18 @@ def handle_post_bulletin_command(sender_id, message, interface, bbs_nodes):
             return
 
         _, board_name, subject, content = parts
-        sender_short_name = get_node_short_name(get_node_id_from_num(sender_id, interface), interface)
+        board_name = board_name.strip().capitalize()
+        if board_name not in ("General", "Info", "News", "Urgent"):
+            send_message("Invalid board. Choose General, Info, News, or Urgent.", sender_id, interface)
+            return
+        if board_name.lower() == 'urgent' and interface.allowed_nodes and sender_id not in interface.allowed_nodes:
+            send_message("You don't have permission to post to this board.", sender_id, interface)
+            return
+        sender_short_name = get_contact_name(sender_id, interface)
 
         unique_id = add_bulletin(board_name, sender_short_name, subject, content, bbs_nodes, interface)
+        if board_name == "Urgent":
+            interface.announce_urgent()
         send_message(f"Your bulletin '{subject}' has been posted to {board_name}.", sender_id, interface)
 
 
@@ -584,7 +537,7 @@ def handle_read_bulletin_command(sender_id, message, state, interface):
 
 def handle_post_channel_command(sender_id, message, interface):
     try:
-        parts = message.split("|", 3)
+        parts = message.split(",,", 2)
         if len(parts) != 3:
             send_message("Post Channel Quick Command format:\nCHP,,{channel_name},,{channel_url}", sender_id, interface)
             return
@@ -663,5 +616,6 @@ def handle_list_channels_command(sender_id, interface):
 
 def handle_quick_help_command(sender_id, interface):
     response = ("✈️QUICK COMMANDS✈️\nSend command below for usage info:\nSM,, - Send "
-                "Mail\nCM - Check Mail\nPB,, - Post Bulletin\nCB,, - Check Bulletins\n")
+                "Mail\nCM - Check Mail\nPB,, - Post Bulletin\nCB,, - Check Bulletins\n"
+                "CHP,, - Post Channel\nCHL - List Channels\n")
     send_message(response, sender_id, interface)

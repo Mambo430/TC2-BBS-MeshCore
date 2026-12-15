@@ -1,0 +1,19 @@
+[Unit]
+Description=TC2-BBS MeshCore
+After=local-fs.target
+
+[Service]
+Type=simple
+User=tc2bbs
+Group=tc2bbs
+StateDirectory=tc2-bbs-meshcore
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/tc2-bbs-meshcore
+ExecStart=/opt/tc2-bbs-meshcore/.venv/bin/python /opt/tc2-bbs-meshcore/server.py --config /etc/tc2-bbs-meshcore/config.ini
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

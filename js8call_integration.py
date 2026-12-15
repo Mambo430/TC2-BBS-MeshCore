@@ -2,15 +2,12 @@ from socket import socket, AF_INET, SOCK_STREAM
 import json
 import time
 import sqlite3
-import configparser
 import logging
-
-from meshtastic import BROADCAST_NUM
 
 from command_handlers import handle_help_command
 from utils import send_message, update_user_state
 
-config_file = 'config.ini'
+js8call_db_file = None
 
 def from_message(content):
     try:
@@ -25,19 +22,20 @@ def to_message(typ, value='', params=None):
 
 
 class JS8CallClient:
-    def __init__(self, interface, logger=None):
+    def __init__(self, interface, config, logger=None):
+        global js8call_db_file
         self.logger = logger or logging.getLogger('js8call')
         self.logger.setLevel(logging.INFO)
         self.logger.propagate = False
 
-        self.config = configparser.ConfigParser()
-        self.config.read(config_file)
+        self.config = config
 
         self.server = (
             self.config.get('js8call', 'host', fallback=None),
             self.config.getint('js8call', 'port', fallback=None)
         )
         self.db_file = self.config.get('js8call', 'db_file', fallback=None)
+        js8call_db_file = self.db_file
         self.js8groups = self.config.get('js8call', 'js8groups', fallback='').split(',')
         self.store_messages = self.config.getboolean('js8call', 'store_messages', fallback=True)
         self.js8urgent = self.config.get('js8call', 'js8urgent', fallback='').split(',')
@@ -102,7 +100,7 @@ class JS8CallClient:
             The name of the table where the message should be inserted. It can be 'messages', 'groups', or 'urgent'.
         
         sender : str
-            The meshtastic node identifier of the sender who issued the command
+            The sender's identifier
         
         recipient : str
             The identifier of the receiver of the message or the group name.
@@ -112,9 +110,9 @@ class JS8CallClient:
 
         Example Usage:
         --------------
-        client.insert_message('messages', sender='CALLSIGN1', receiver_or_group='CALLSIGN2', message='This is a message.')
-        client.insert_message('groups', sender='CALLSIGN1', receiver_or_group='GroupName', message='This is a group message.')
-        client.insert_message('urgent', sender='CALLSIGN1', receiver_or_group='UrgentGroupName', message='This is an urgent message.')
+        client.insert_message('messages', sender='CALLSIGN1', recipient='CALLSIGN2', message='This is a message.')
+        client.insert_message('groups', sender='CALLSIGN1', recipient='GroupName', message='This is a group message.')
+        client.insert_message('urgent', sender='CALLSIGN1', recipient='UrgentGroupName', message='This is an urgent message.')
         """
 
         if not self.db_conn:
@@ -126,7 +124,7 @@ class JS8CallClient:
                 self.db_conn.execute(f'''
                     INSERT INTO {table} (sender, { 'receiver' if table == 'messages' else 'groupname' }, message)
                     VALUES (?, ?, ?)
-                ''', (sender, receiver_or_group, message))
+                ''', (sender, recipient, message))
         except sqlite3.Error as e:
             self.logger.error(f"Failed to insert message into {table} table: {e}")
 
@@ -160,9 +158,8 @@ class JS8CallClient:
             self.logger.info(f"Received JS8Call message: {sender} to {receiver} - {msg}")
 
             if receiver in self.js8urgent:
-                self.insert_urgent('urgent', sender, receiver, msg)
-                notification_message = f"💥 URGENT JS8Call Message Received 💥\nFrom: {sender}\nCheck BBS for message"
-                send_message(notification_message, BROADCAST_NUM, self.interface)
+                self.insert_message('urgent', sender, receiver, msg)
+                self.logger.warning("Urgent channel announcements are not available")
             elif receiver in self.js8groups:
                 self.insert_message('groups', sender, receiver, msg)
             elif self.store_messages:
@@ -241,11 +238,21 @@ def handle_js8call_steps(sender_id, message, step, interface, state):
 
 
 
+def get_js8call_connection(sender_id, interface):
+    if not js8call_db_file:
+        send_message("JS8Call is not configured.", sender_id, interface)
+        return None
+    return sqlite3.connect(js8call_db_file)
+
+
 def handle_group_messages_command(sender_id, interface):
-    conn = sqlite3.connect('js8call.db')
+    conn = get_js8call_connection(sender_id, interface)
+    if conn is None:
+        return
     c = conn.cursor()
     c.execute("SELECT DISTINCT groupname FROM groups")
     groups = c.fetchall()
+    conn.close()
     if groups:
         response = "Group Messages Menu:\n" + "\n".join([f"[{i}] {group[0]}" for i, group in enumerate(groups)])
         send_message(response, sender_id, interface)
@@ -255,10 +262,13 @@ def handle_group_messages_command(sender_id, interface):
         handle_js8call_command(sender_id, interface)
 
 def handle_station_messages_command(sender_id, interface):
-    conn = sqlite3.connect('js8call.db')
+    conn = get_js8call_connection(sender_id, interface)
+    if conn is None:
+        return
     c = conn.cursor()
     c.execute("SELECT sender, receiver, message, timestamp FROM messages")
     messages = c.fetchall()
+    conn.close()
     if messages:
         response = "Station Messages:\n" + "\n".join([f"[{i+1}] {msg[0]} -> {msg[1]}: {msg[2]} ({msg[3]})" for i, msg in enumerate(messages)])
         send_message(response, sender_id, interface)
@@ -267,10 +277,13 @@ def handle_station_messages_command(sender_id, interface):
     handle_js8call_command(sender_id, interface)
 
 def handle_urgent_messages_command(sender_id, interface):
-    conn = sqlite3.connect('js8call.db')
+    conn = get_js8call_connection(sender_id, interface)
+    if conn is None:
+        return
     c = conn.cursor()
     c.execute("SELECT sender, groupname, message, timestamp FROM urgent")
     messages = c.fetchall()
+    conn.close()
     if messages:
         response = "Urgent Messages:\n" + "\n".join([f"[{i+1}] {msg[0]} -> {msg[1]}: {msg[2]} ({msg[3]})" for i, msg in enumerate(messages)])
         send_message(response, sender_id, interface)
@@ -284,10 +297,13 @@ def handle_group_message_selection(sender_id, message, step, state, interface):
         group_index = int(message)
         groupname = groups[group_index][0]
 
-        conn = sqlite3.connect('js8call.db')
+        conn = get_js8call_connection(sender_id, interface)
+        if conn is None:
+            return
         c = conn.cursor()
         c.execute("SELECT sender, message, timestamp FROM groups WHERE groupname=?", (groupname,))
         messages = c.fetchall()
+        conn.close()
 
         if messages:
             response = f"Messages for group {groupname}:\n" + "\n".join([f"[{i+1}] {msg[0]}: {msg[1]} ({msg[2]})" for i, msg in enumerate(messages)])

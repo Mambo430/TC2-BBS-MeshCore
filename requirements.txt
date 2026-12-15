@@ -1,2 +1,2 @@
-meshtastic
-pypubsub
+meshcore==2.3.25
+meshcore-cli==1.6.18

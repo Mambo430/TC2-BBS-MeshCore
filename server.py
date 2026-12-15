@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
 
 """
-TC²-BBS Server for Meshtastic by TheCommsChannel (TC²)
-Date: 07/14/2024
-Version: 0.1.6
+TC²-BBS Server for MeshCore by TheCommsChannel (TC²) Modified by Mambo430
+Date: 02/03/2026
+Version: 0.1.0
 
-Description:
-The system allows for mail message handling, bulletin boards, and a channel
-directory. It uses a configuration file for setup details and an SQLite3
-database for data storage. Mail messages and bulletins are synced with
-other BBS servers listed in the config.ini file.
+MeshCore serial BBS service.
 """
 
+import asyncio
+import configparser
 import logging
-import time
+import signal
+import sqlite3
+import sys
 
-from config_init import initialize_config, get_interface, init_cli_parser, merge_config
-from db_operations import initialize_database
-from js8call_integration import JS8CallClient
-from message_processing import on_receive
-from pubsub import pub
+from config_init import initialize_config, init_cli_parser, merge_config
+from command_handlers import configure_menus
+from db_operations import get_db_connection, initialize_database
+from meshcore_transport import MeshCoreTransport
+from sync_store import configure_peers
 
 # General logging
 logging.basicConfig(
@@ -27,15 +27,6 @@ logging.basicConfig(
     format='%(asctime)s - %(levelname)s - %(message)s',
     datefmt='%Y-%m-%d %H:%M:%S'
 )
-
-# JS8Call logging
-js8call_logger = logging.getLogger('js8call')
-js8call_logger.setLevel(logging.DEBUG)
-js8call_handler = logging.StreamHandler()
-js8call_handler.setLevel(logging.DEBUG)
-js8call_formatter = logging.Formatter('%(asctime)s - JS8Call - %(levelname)s - %(message)s', '%Y-%m-%d %H:%M:%S')
-js8call_handler.setFormatter(js8call_formatter)
-js8call_logger.addHandler(js8call_handler)
 
 def display_banner():
     banner = """
@@ -45,7 +36,7 @@ def display_banner():
    ██║   ██║     ██╔═══╝ ╚════╝██╔══██╗██╔══██╗╚════██║
    ██║   ╚██████╗███████╗      ██████╔╝██████╔╝███████║
    ╚═╝    ╚═════╝╚══════╝      ╚═════╝ ╚═════╝ ╚══════╝
-Meshtastic Version
+MeshCore Version
 """
     print(banner)
 
@@ -55,39 +46,52 @@ def main():
     config_file = None
     if args.config is not None:
         config_file = args.config
-    system_config = initialize_config(config_file)
+    try:
+        system_config = initialize_config(config_file)
+    except (OSError, configparser.Error, ValueError) as error:
+        logging.error("Unable to load configuration: %s", error)
+        return 1
 
     merge_config(system_config, args)
-
-    interface = get_interface(system_config)
-    interface.bbs_nodes = system_config['bbs_nodes']
-    interface.allowed_nodes = system_config['allowed_nodes']
-
-    logging.info(f"TC²-BBS is running on {system_config['interface_type']} interface...")
-
-    initialize_database()
-
-    def receive_packet(packet, interface):
-        on_receive(packet, interface)
-
-    pub.subscribe(receive_packet, system_config['mqtt_topic'])
-
-    # Initialize and start JS8Call Client if configured
-    js8call_client = JS8CallClient(interface)
-    js8call_client.logger = js8call_logger
-
-    if js8call_client.db_conn:
-        js8call_client.connect()
+    if system_config['interface_type'] != 'serial':
+        logging.error("Invalid interface type: only MeshCore serial is supported")
+        return 1
+    if not system_config['port']:
+        logging.error("MeshCore serial port is required; set [interface] port or --port")
+        return 1
+    try:
+        configure_menus(system_config['config'])
+        initialize_database()
+        configure_peers(get_db_connection(), system_config['sync_peers'])
+    except (OSError, sqlite3.Error) as error:
+        logging.error("Unable to initialize BBS database: %s", error)
+        return 1
+    logging.info("BBS enabled; synchronization %s; JS8Call unavailable",
+                 "enabled" if system_config['sync_peers'] else "disabled")
 
     try:
-        while True:
-            time.sleep(1)
-
-    except KeyboardInterrupt:
+        asyncio.run(run_until_stopped(MeshCoreTransport(
+            system_config['port'], system_config['allowed_nodes'],
+            system_config['announcement_channel'], system_config['sync_peers'],
+        )))
+    except (KeyboardInterrupt, asyncio.CancelledError):
         logging.info("Shutting down the server...")
-        interface.close()
-        if js8call_client.connected:
-            js8call_client.close()
+
+
+async def run_until_stopped(transport):
+    loop = asyncio.get_running_loop()
+    task = asyncio.current_task()
+    signal_installed = False
+    try:
+        try:
+            loop.add_signal_handler(signal.SIGTERM, task.cancel)
+            signal_installed = True
+        except (NotImplementedError, RuntimeError):
+            logging.warning("SIGTERM handler unavailable on this platform")
+        await transport.run()
+    finally:
+        if signal_installed:
+            loop.remove_signal_handler(signal.SIGTERM)
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

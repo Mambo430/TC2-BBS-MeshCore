@@ -1,250 +1,276 @@
-# TC²-BBS Meshtastic Version
+# TC²-BBS MeshCore
 
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/B0B1OZ22Z)
+**Work in progress:** single-server BBS workflows are implemented. Live tests
+with one MeshCore user confirmed bulletin posting and reading, self-mail,
+multi-part Unicode replies, queued messages, and USB reconnection. Multi-user
+behavior still needs live validation.
 
-This is the TC²-BBS system integrated with Meshtastic devices. The system allows for message handling, bulletin boards, mail systems, and a channel directory.
+## Using the BBS
 
-### Docker
+Connect a radio running MeshCore serial companion firmware to the BBS host and
+add the sending device to its contacts. Send `help` in a direct message from a
+second MeshCore device to open the menu, or `ping` to check connectivity.
+The BBS supports menus, mail,
+bulletins, a channel directory, fortunes, and these quick commands:
 
-If you're a Docker user, TC²-BBS Meshtastic is available on Docker Hub!
+- `SM,,recipient,,subject,,message`: send mail by contact name or full key.
+- `CM`: list and read mail.
+- `PB,,board,,subject,,content` and `CB,,board`: post or read bulletins.
+- `CHP,,name,,URL-or-key` and `CHL`: add or list directory entries.
 
-[![Docker HUB](https://icon-icons.com/downloadimage.php?id=151885&root=2530/PNG/128/&file=docker_button_icon_151885.png)](https://hub.docker.com/r/thealhu/tc2-bbs-mesh)
+Replies are split into at most 120 UTF-8 bytes per message and sent in order
+with acknowledgment-aware retries. If delivery fails, remaining parts of that
+response are not sent; the failure is logged. This limit is conservative and
+still requires verification on the selected firmware.
+Unknown or ambiguous sender prefixes are rejected.
+Recently repeated incoming messages are suppressed in memory for five minutes;
+this cache does not survive a service restart.
 
-## Setup
+The service drains the companion's pending message queue, including channel
+messages, but does not process channel messages. The companion provides a
+six-byte sender prefix; resolving it against contacts is not by itself
+cryptographic proof of identity.
 
-### Requirements
+Synchronization is optional and disabled by default; JS8Call is not yet
+available. Mail and bulletin records are saved in `bulletins.db` in the
+working directory. Existing mail identities are not automatically converted.
+Back up the database before use.
 
-- Python 3.x
-- Meshtastic
-- pypubsub
+MeshCore identities use full 64-character hexadecimal public keys. Future
+`[allow_list] allowed_nodes` and `[sync] bbs_nodes` entries must use full keys.
+An empty urgent-board allow list allows all contacts. An optional
+`[announcements] channel` setting enables a brief
+urgent-bulletin notice on that companion channel index. The notice omits the
+bulletin's contents, and channel delivery is not acknowledged. Channel
+announcements have not yet been validated on hardware.
 
-### Update and Install Git
-   
-   ```sh
-   sudo apt update
-   sudo apt upgrade
-   sudo apt install git
-   ```
+Mail is stored on the BBS host and is accessible to its operator. Directory
+entries, including any keys or URLs submitted, are visible to BBS users.
 
-### Installation
+## BBS synchronization
 
-1. Clone the repository:
-   
-   ```sh
-   cd ~
-   git clone https://github.com/TheCommsChannel/TC2-BBS-mesh.git
-   cd TC2-BBS-mesh
-   ```
+Synchronization is experimental. Basic exchange and restart recovery have
+been tested with two real BBS radios; loss, reordering, and duplicate handling
+have only been tested with simulated peers. Keep it disabled until the peers
+are trusted and hardware testing is complete.
 
-2. Set up a Python virtual environment:  
-   
-   ```sh
-   python -m venv venv
-   ```
+Enabling sync shares **all new mail and bulletins** with every directly
+configured peer. Each peer operator can read the mail and can send changes
+or deletions; this is not end-to-end private mail. Channel-directory entries
+are not synchronized. Peers do not forward received events, so each desired
+pair must be configured on both ends. Records created before a peer was
+configured are not backfilled.
 
-3. Activate the virtual environment:  
-   
-   - On Windows:  
-   
-   ```sh
-   venv\Scripts\activate  
-   ```
-   
-   - On macOS and Linux:
-   
-   ```sh
-   source venv/bin/activate
-   ```
-
-4. Install the required packages:  
-   
-   ```sh
-   pip install -r requirements.txt
-   ```
-
-5. Rename `example_config.ini`:
-
-   ```sh
-   mv example_config.ini config.ini
-   ```
-
-6. Set up the configuration in `config.ini`:  
-
-   You'll need to open up the config.ini file in a text editor and make your changes following the instructions below
-   
-   **[interface]**  
-   If using `type = serial` and you have multiple devices connected, you will need to uncomment the `port =` line and enter the port of your device.   
-   
-   Linux Example:  
-   `port = /dev/ttyUSB0`   
-   
-   Windows Example:  
-   `port = COM3`   
-   
-   If using type = tcp you will need to uncomment the hostname = 192.168.x.x line and put in the IP address of your Meshtastic device.  
-   
-   **[sync]**  
-   Enter a list of other BBS nodes you would like to sync messages and bulletins with. Separate each by comma and no spaces as shown in the example below.   
-   You can find the nodeID in the menu under `Radio Configuration > User` for each node, or use this script for getting nodedb data from a device:  
-   
-   [Meshtastic-Python-Examples/print-nodedb.py at main · pdxlocations/Meshtastic-Python-Examples (github.com)](https://github.com/pdxlocations/Meshtastic-Python-Examples/blob/main/print-nodedb.py)  
-   
-   Example Config:  
-   
-   ```ini
-   [interface]  
-   type = serial  
-   # port = /dev/ttyUSB0  
-   # hostname = 192.168.x.x  
-   
-   [sync]  
-   bbs_nodes = !f53f4abc,!f3abc123  
-   ```
-
-### Running the Server
-
-Run the server with:
+Each pair needs a distinct, randomly generated 32-byte secret shared securely
+between the two operators. For example, create a file outside the repository:
 
 ```sh
-python server.py
+umask 077
+python -c 'import secrets; print(secrets.token_hex(32))' > /secure/path/peer-bbs.key
 ```
 
-Be sure you've followed the Python virtual environment steps above and activated it before running.
+Never commit the secret or include it in the image. Securely provision the
+same file contents on the other server, and ensure the service user can read
+its local copy. Each companion must have the other companion as a contact.
+On each server add the other companion's full lowercase public key:
 
-## Command line arguments
-```
-$ python server.py --help
+```ini
+[sync]
+enabled = true
+bbs_nodes = <full-lowercase-peer-public-key>
 
-████████╗ ██████╗██████╗       ██████╗ ██████╗ ███████╗
-╚══██╔══╝██╔════╝╚════██╗      ██╔══██╗██╔══██╗██╔════╝
-   ██║   ██║      █████╔╝█████╗██████╔╝██████╔╝███████╗
-   ██║   ██║     ██╔═══╝ ╚════╝██╔══██╗██╔══██╗╚════██║
-   ██║   ╚██████╗███████╗      ██████╔╝██████╔╝███████║
-   ╚═╝    ╚═════╝╚══════╝      ╚═════╝ ╚═════╝ ╚══════╝
-Meshtastic Version
-
-usage: server.py [-h] [--config CONFIG] [--interface-type {serial,tcp}] [--port PORT] [--host HOST] [--mqtt-topic MQTT_TOPIC]
-
-Meshtastic BBS system
-
-options:
-  -h, --help            show this help message and exit
-  --config CONFIG, -c CONFIG
-                        System configuration file
-  --interface-type {serial,tcp}, -i {serial,tcp}
-                        Node interface type
-  --port PORT, -p PORT  Serial port
-  --host HOST           TCP host address
-  --mqtt-topic MQTT_TOPIC, -t MQTT_TOPIC
-                        MQTT topic to subscribe
+[sync.peer.<full-lowercase-peer-public-key>]
+secret_file = /run/secrets/peer-bbs.key
 ```
 
+For Docker, mount the secret read-only using a local Compose override:
 
+```yaml
+services:
+  tc2-bbs-meshcore:
+    volumes:
+      - type: bind
+        source: /secure/path/peer-bbs.key
+        target: /run/secrets/peer-bbs.key
+        read_only: true
+        bind:
+          create_host_path: false
+```
 
-## Automatically run at boot
+Pass both Compose files with `-f`. The container runs as UID 1000 and must
+be able to read the host file. For a local Python installation, point
+`secret_file` to the host file instead. Add one section and distinct secret
+per peer; public-key prefixes must be unambiguous in the companion's contacts.
 
-If you would like to have the script automatically run at boot, follow the steps below:
+Changes and deletion tombstones are journaled atomically. Authenticated frames
+are retried until the receiving BBS commits the change and acknowledges it.
+Pending events, partial messages, and processed-event fingerprints survive
+restarts; lost acknowledgments are regenerated on retry. Incomplete assemblies
+expire after 24 hours and are retried. Tombstones and fingerprints are retained
+to prevent replay and resurrection.
+Queues can grow while peers are offline. Each synchronized record is limited
+to 4096 bytes including its UTF-8 JSON metadata; large records are rejected
+without saving. Fragmented transfers can consume substantial radio airtime.
 
-1. **Edit the service file**
-   
-   First, edit the mesh-bbs.service file using your preferred text editor. The 3 following lines in that file are what we need to edit:
-   
-   ```sh
-   User=pi
-   WorkingDirectory=/home/pi/TC2-BBS-mesh
-   ExecStart=/home/pi/TC2-BBS-mesh/venv/bin/python3 /home/pi/TC2-BBS-mesh/server.py
-   ```
-   
-   The file is currently setup for a user named 'pi' and assumes that the TC2-BBS-mesh directory is located in the home directory (which it should be if the earlier directions were followed)
-   
-   We just need to replace the 4 parts that have "pi" in those 3 lines with your username.
+Peer configuration takes effect when the server starts. Pending events are
+retained if sync is disabled or a peer is removed and resume if that peer is
+configured again. If editing settings while the server is stopped, restart it
+before using the database administrator so its peer list is current. Run only
+one BBS service per database.
 
-2. **Configuring systemd**
-   
-   From the TC2-BBS-mesh directory, run the following commands:
-   
-   ```sh
-   sudo cp mesh-bbs.service /etc/systemd/system/
-   ```
-   
-   ```sh
-   sudo systemctl enable mesh-bbs.service
-   ```
-   
-   ```sh
-   sudo systemctl start mesh-bbs.service
-   ```
-   
-   The service should be started now and should start anytime your device is powered on or rebooted. You can check the status of the service by running the following command:
-   
-   ```sh
-   sudo systemctl status mesh-bbs.service
-   ```
-   
-   If you need to stop the service, you can run the following:
-   
-   ```sh
-   sudo systemctl stop mesh-bbs.service
-   ```
-   
-   If you need to restart the service, you can do so with the following command:
-   
-   ```sh
-   sudo systemctl restart mesh-bbs.service
-   ```
+## Docker Compose
 
-2. **Viewing Logs**
+The container uses Python 3.11, builds this checkout, and runs as a non-root
+user. Configure the serial port and start it with:
 
-   Viewing past logs:
-   ```sh
-   journalctl -u mesh-bbs.service
-   ```
+```sh
+cp -n example_config.ini config.ini
+docker compose -f docker/docker-compose.yaml build
+docker compose -f docker/docker-compose.yaml config
+docker compose -f docker/docker-compose.yaml up -d
+docker compose -f docker/docker-compose.yaml logs -f
+```
 
-   Viewing live logs:
-   ```sh
-   journalctl -u mesh-bbs.service -f
-   ```
+Set `port = /dev/ttyUSB0` in `config.ini`. The host device defaults to
+`/dev/ttyUSB0` and can be overridden with `SERIAL_PORT`; it is always exposed
+inside the container as `/dev/ttyUSB0`. Set `SERIAL_GID` to the host device's
+group ID (default `20`); check it with `stat -c '%g' /dev/ttyUSB0`. The
+configuration is mounted read-only and the `bbs-data` volume persists the
+database and fortunes across container recreation. Check the actual host group
+after reconnecting the device. Do not run a second BBS service against the same
+companion or database.
 
-## Radio Configuration
+## Linux systemd installation
 
-Note: There have been reports of issues with some device roles that may allow the BBS to communicate for a short time, but then the BBS will stop responding to requests. 
+The supplied unit uses Python 3.11, a dedicated `tc2bbs` account, and the
+fixed paths below. From this checkout, on a system with systemd, Python 3.11
+with `venv`, and access to the package index:
 
-The following device roles have been working: 
-- **Client**
-- **Router_Client**
+```sh
+sudo useradd --system --user-group --no-create-home --shell /usr/sbin/nologin tc2bbs
+sudo install -d -m 0755 /opt/tc2-bbs-meshcore /etc/tc2-bbs-meshcore
+sudo install -m 0644 ./*.py requirements.txt fortunes.txt example_config.ini MeshCore-bbs.service /opt/tc2-bbs-meshcore/
+sudo python3.11 -m venv /opt/tc2-bbs-meshcore/.venv
+sudo /opt/tc2-bbs-meshcore/.venv/bin/python -m pip install -r /opt/tc2-bbs-meshcore/requirements.txt
+sudo install -d -o tc2bbs -g tc2bbs -m 0700 /var/lib/tc2-bbs-meshcore
+sudo install -o tc2bbs -g tc2bbs -m 0600 fortunes.txt /var/lib/tc2-bbs-meshcore/fortunes.txt
+sudo install -o root -g tc2bbs -m 0640 example_config.ini /etc/tc2-bbs-meshcore/config.ini
+```
 
-## Features
+These are first-install commands: do not overwrite an existing configuration
+or customized fortunes when upgrading. Edit `/etc/tc2-bbs-meshcore/config.ini`
+and set `[interface] port` to the host serial device. Determine its group with
+`stat -c '%G' /dev/ttyUSB0`, then add `tc2bbs` to that device group with
+`sudo usermod -aG <device-group> tc2bbs`. If the device is owned by the root
+group, arrange appropriate serial-device permissions instead of adding the
+service account to that group. The account also needs read access to any sync
+secret files.
 
-- **Mail System**: Send and receive mail messages.
-- **Bulletin Boards**: Post and view bulletins on various boards.
-- **Channel Directory**: Add and view channels in the directory.
-- **Statistics**: View statistics about nodes, hardware, and roles.
-- **Wall of Shame**: View devices with low battery levels.
-- **Fortune Teller**: Get a random fortune. Pulls from the fortunes.txt file. Feel free to edit this file remove or add more if you like.
+Install and start the unit:
 
-## Usage
+```sh
+sudo install -m 0644 MeshCore-bbs.service /etc/systemd/system/MeshCore-bbs.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now MeshCore-bbs.service
+sudo systemctl status MeshCore-bbs.service
+sudo journalctl -u MeshCore-bbs.service -f
+```
 
-You interact with the BBS by sending direct messages to the node that's connected to the system running the Python script. Sending any message to it will get a response with the main menu.  
-Make selections by sending messages based on the letter or number in brackets - Send M for [M]ail Menu for example.
+After changing configuration or group membership, restart with
+`sudo systemctl restart MeshCore-bbs.service`. The unit stores its database
+and fortunes in `/var/lib/tc2-bbs-meshcore`; the code and virtual environment
+are separate. The unit has not yet been tested as an installed service or on
+hardware.
 
-A video of it in use is available on our YouTube channel:
+## Backups and troubleshooting
 
-[![TC²-BBS-Mesh](https://img.youtube.com/vi/d6LhY4HoimU/0.jpg)](https://www.youtube.com/watch?v=d6LhY4HoimU)
+Stop the service before copying `bulletins.db` so the SQLite backup is
+consistent, and keep the backup private: it contains mail and directory data.
+For Compose, run `docker compose -f docker/docker-compose.yaml stop`, then
+`docker compose -f docker/docker-compose.yaml cp tc2-bbs-meshcore:/data/bulletins.db ./bulletins-backup.db`,
+and restart with `docker compose -f docker/docker-compose.yaml up -d`.
+For systemd, stop the unit, copy
+`/var/lib/tc2-bbs-meshcore/bulletins.db` securely, then start the unit.
+Back up configuration, customized fortunes, and sync secrets separately.
+Restoring an old database can also restore pending sync events and old
+tombstones; coordinate recovery with trusted peers.
 
-## Thanks
+- If connection retries continue, check the configured port, device group,
+  permissions, companion firmware, and whether another process owns the port.
+- If DMs are ignored, add the sender as a contact on the companion and check
+  logs for unknown or ambiguous public-key prefixes.
+- If a channel announcement is missing, verify the configured channel index
+  and membership. Channel sends are not acknowledged.
+- If sync stalls, check peer contacts, matching pairwise secret files, and logs
+  on both servers. Queued records can take substantial airtime.
 
-**Meshtastic:**
+## Local development
 
-Big thanks to [Meshtastic](https://github.com/meshtastic) and [pdxlocations](https://github.com/pdxlocations) for the great Python examples:
+Install the pinned dependencies in a virtual environment and run the offline
+tests:
 
-[python/examples at master · meshtastic/python (github.com)](https://github.com/meshtastic/python/tree/master/examples)
+```sh
+python -m pip install -r requirements.txt
+python -m unittest discover -s tests -v
+cp -n example_config.ini config.ini
+python server.py --config config.ini
+```
 
-[pdxlocations/Meshtastic-Python-Examples (github.com)](https://github.com/pdxlocations/Meshtastic-Python-Examples)
+The process needs permission to access the companion's serial device. Only
+serial connections are currently supported. `python server.py --help` lists
+the command-line options without requiring a configuration file.
 
-**JS8Call:**
+## Compatibility and release validation
 
-For the JS8Call side of things, big thanks to Jordan Sherer for JS8Call and the [example API Python script](https://bitbucket.org/widefido/js8call/src/js8call/tcp.py)
+| Component | Current evidence |
+| --- | --- |
+| Python 3.11, Linux Docker image | Automated tests and a radio-free Compose restart/backup smoke test pass. |
+| `meshcore` 2.3.25 | Pinned dependency; serial DM and basic sync workflows have been tested with real radios. |
+| Companion hardware and firmware | Two Heltec V3 companions running v1.19.0-a292187 (build 03-Dec-2026), tested 15-Dec-2026; other combinations are unverified. |
+| Linux systemd | Unit syntax checked; installation and restart have not been tested as an installed service. |
+| Two-server synchronization | Bulletin and mail exchange, deletion, and offline-service restart tested with the above companions; fault and multi-peer cases remain unverified on hardware. |
+| TCP, BLE, JS8Call | Not supported by the BBS service. |
 
-## License
+GitHub Actions runs the offline tests on Python 3.11 and in the built image.
+CI cannot validate firmware, serial permissions, radio delivery, or airtime.
 
-GNU General Public License v3.0
+In one hardware test a submitted multiword bulletin was stored with only its
+first word, although the full text was reported as sent. A controlled repeat
+was received and synchronized intact; the first result remains unexplained.
+Verify posted content until this can be reproduced and resolved.
+
+Before calling a release hardware-validated, record the date, BBS revision,
+device models and firmware versions, Python/library versions, region and radio
+settings, test setup, and pass/fail results. Do not publish private messages,
+sync secrets, or full contact keys. Use test data and a separate database;
+back up existing data and get permission before starting: the service drains
+the companion's queued direct **and channel** messages. Use radio settings and
+traffic rates permitted in your region.
+
+- [ ] Start from the documented Compose and systemd installations separately;
+      confirm serial permissions, service startup, restart, and persistence.
+- [ ] With at least two user contacts, test `ping`, menus and quick commands,
+      mail between users, bulletin post/read/delete, and concurrent sessions.
+      Confirm users cannot read or delete another user's mail and that the
+      urgent-board allow list denies unauthorized posts.
+- [ ] Test long and Unicode messages, including payloads near the 120-byte
+      outgoing chunk limit; verify every part arrives in order and intact.
+- [ ] Disconnect and reconnect the companion; send a queued DM while the
+      service is stopped, restart it, and verify recovery without duplicates.
+- [ ] If announcements are enabled, check delivery on the selected channel
+      and confirm that the notice contains no bulletin content.
+- [ ] If synchronization is enabled, use two separately configured BBS
+      companions and trusted test peers. Verify new mail, bulletins, and
+      deletions in both directions, retries after an offline peer and restart,
+      and no duplicate or resurrected records. Confirm pre-existing records
+      are not backfilled.
+- [ ] Record actual UTF-8 payload sizes and, using suitable radio
+      instrumentation, observed on-air packet sizes and airtime for the
+      selected firmware and settings. Application payload length alone is not
+      an on-air packet or airtime measurement.
+
+## Credits and license
+
+TC²-BBS was created by TheCommsChannel and modified by Mambo430. JS8Call
+integration draws on the [JS8Call example API script](https://bitbucket.org/widefido/js8call/src/js8call/tcp.py).
+This project is distributed under the [GNU GPL v3](LICENSE).

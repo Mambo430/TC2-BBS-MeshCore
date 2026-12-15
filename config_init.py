@@ -1,11 +1,9 @@
 import configparser
-import time
 from typing import Any
-import meshtastic.stream_interface
-import meshtastic.serial_interface
-import meshtastic.tcp_interface
-import serial.tools.list_ports
 import argparse
+from pathlib import Path
+
+from identities import normalize_public_key
 
 
 def init_cli_parser() -> argparse.Namespace:
@@ -14,7 +12,7 @@ def init_cli_parser() -> argparse.Namespace:
     Returns:
         argparse.ArgumentParser: Argparse namespace with processed CLI args
     """
-    parser = argparse.ArgumentParser(description="Meshtastic BBS system")
+    parser = argparse.ArgumentParser(description="MeshCore BBS service")
     
     parser.add_argument(
         "--config", "-c",
@@ -25,7 +23,7 @@ def init_cli_parser() -> argparse.Namespace:
     parser.add_argument(
         "--interface-type", "-i",
         action="store",
-        choices=['serial', 'tcp'],
+        choices=['serial'],
         help="Node interface type",
         default=None)
     
@@ -34,21 +32,6 @@ def init_cli_parser() -> argparse.Namespace:
         action="store",
         help="Serial port",
         default=None)
-    
-    parser.add_argument(
-        "--host", 
-        action="store",
-        help="TCP host address",
-        default=None)
-    
-    parser.add_argument(
-        "--mqtt-topic", '-t', 
-        action="store",
-        help="MQTT topic to subscribe",
-        default='meshtastic.receive')
-    #
-    # Add extra arguments here
-    #...
     
     args = parser.parse_args()
     
@@ -75,9 +58,6 @@ def merge_config(system_config:dict[str, Any], args:argparse.Namespace) -> dict[
     if args.port is not None:
         system_config['port'] = args.port
         
-    if args.host is not None:
-        system_config['hostname'] = args.host
-    
     return system_config
 
 
@@ -88,7 +68,6 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
     Returns a dict with the following entries:
     config - parsed config file
     interface_type - type of the active interface
-    hostname - host name for TCP interface
     port - serial port name for serial interface
     bbs_nodes - list of peer nodes to sync with
 
@@ -102,78 +81,66 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
 
     if config_file is None:
         config_file = "config.ini"
-    config.read(config_file)
+    with open(config_file, encoding='utf-8') as config_stream:
+        config.read_file(config_stream)
+
+    for section, option in (
+        ('interface', 'type'),
+        ('menu', 'main_menu_items'),
+        ('menu', 'bbs_menu_items'),
+        ('menu', 'utilities_menu_items'),
+    ):
+        if not config.has_option(section, option) or not config.get(section, option).strip():
+            raise ValueError(f"Missing required configuration option [{section}] {option}")
 
     interface_type = config['interface']['type']
-    hostname = config['interface'].get('hostname', None)
     port = config['interface'].get('port', None)
 
-    bbs_nodes = config.get('sync', 'bbs_nodes', fallback='').split(',')
-    if bbs_nodes == ['']:
-        bbs_nodes = []
+    def read_keys(section, option):
+        value = config.get(section, option, fallback='').strip()
+        if not value:
+            return []
+        try:
+            return [normalize_public_key(key.strip()) for key in value.split(',')]
+        except ValueError as error:
+            raise ValueError(f"Invalid [{section}] {option}: {error}") from error
 
-    print(f"Configured to sync with the following BBS nodes: {bbs_nodes}")
-
-    allowed_nodes = config.get('allow_list', 'allowed_nodes', fallback='').split(',')
-    if allowed_nodes == ['']:
-        allowed_nodes = []
-
-    print(f"Nodes with Urgent board permissions: {allowed_nodes}")
-
+    bbs_nodes = read_keys('sync', 'bbs_nodes')
+    sync_peers = {}
+    if config.getboolean('sync', 'enabled', fallback=False):
+        if not bbs_nodes or len(set(bbs_nodes)) != len(bbs_nodes):
+            raise ValueError("[sync] bbs_nodes must contain distinct peer public keys")
+        if len({key[:12] for key in bbs_nodes}) != len(bbs_nodes):
+            raise ValueError("[sync] peer public-key prefixes must be distinct")
+        for peer in bbs_nodes:
+            section = f"sync.peer.{peer}"
+            if not config.has_option(section, 'secret_file'):
+                raise ValueError(f"Missing secret_file for sync peer {peer}")
+            secret_path = Path(config.get(section, 'secret_file'))
+            if not secret_path.is_absolute():
+                secret_path = Path(config_file).resolve().parent / secret_path
+            try:
+                encoded = secret_path.read_text(encoding="ascii").strip()
+                secret = bytes.fromhex(encoded)
+            except (UnicodeError, ValueError) as error:
+                raise ValueError(f"Invalid secret file for sync peer {peer}") from error
+            if len(encoded) != 64 or len(secret) != 32:
+                raise ValueError(f"Sync peer {peer} requires a 32-byte hexadecimal secret")
+            sync_peers[peer] = secret
+        if len(set(sync_peers.values())) != len(sync_peers):
+            raise ValueError("Each sync peer must use a distinct shared secret")
+    allowed_nodes = read_keys('allow_list', 'allowed_nodes')
+    announcement_channel = None
+    if config.has_option('announcements', 'channel'):
+        announcement_channel = config.getint('announcements', 'channel')
+        if not 0 <= announcement_channel <= 255:
+            raise ValueError("[announcements] channel must be between 0 and 255")
     return {
         'config': config,
         'interface_type': interface_type,
-        'hostname': hostname,
         'port': port,
         'bbs_nodes': bbs_nodes,
+        'sync_peers': sync_peers,
         'allowed_nodes': allowed_nodes,
-        'mqtt_topic': 'meshtastic.receive'
+        'announcement_channel': announcement_channel,
     }
-
-
-
-def get_interface(system_config:dict[str, Any]) -> meshtastic.stream_interface.StreamInterface:
-    """
-    Function opens and returns an instance meshtastic interface of type specified by the configuration
-    
-    Function creates and returns an instance of a class inheriting from meshtastic.stream_interface.StreamInterface.
-    The type of the class depends on the type of the interface specified by the system configuration.
-    For 'serial' interfaces, function returns an instance of meshtastic.serial_interface.SerialInterface,
-    and for 'tcp' interface, an instance of meshtastic.tcp_interface.TCPInterface.
-
-    Args:
-        system_config (dict[str, Any]): A dict with system configuration. See description of initialize_config() for details.
-
-    Raises:
-        ValueError: Exception raised in the following cases:
-                - Type of interface not provided in the system config
-                - Multiple serial ports present in the system, and no port specified in the configuration
-                - Serial port interface requested, but no ports found in the system
-                - Hostname not provided for TCP interface
-
-    Returns:
-        meshtastic.stream_interface.StreamInterface: An instance of StreamInterface
-    """
-    while True:
-        try:
-            if system_config['interface_type'] == 'serial':
-                if system_config['port']:
-                    return meshtastic.serial_interface.SerialInterface(system_config['port'])
-                else:
-                    ports = list(serial.tools.list_ports.comports())
-                    if len(ports) == 1:
-                        return meshtastic.serial_interface.SerialInterface(ports[0].device)
-                    elif len(ports) > 1:
-                        port_list = ', '.join([p.device for p in ports])
-                        raise ValueError(f"Multiple serial ports detected: {port_list}. Specify one with the 'port' argument.")
-                    else:
-                        raise ValueError("No serial ports detected.")
-            elif system_config['interface_type'] == 'tcp':
-                if not system_config['hostname']:
-                    raise ValueError("Hostname must be specified for TCP interface")
-                return meshtastic.tcp_interface.TCPInterface(hostname=system_config['hostname'])
-            else:
-                raise ValueError("Invalid interface type specified in config file")
-        except PermissionError as e:
-            print(f"PermissionError: {e}. Retrying in 5 seconds...")
-            time.sleep(5)

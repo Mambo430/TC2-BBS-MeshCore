@@ -1,0 +1,28 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - run: docker compose -f docker/docker-compose.yaml config --quiet
+      - run: docker build -t tc2-bbs-ci -f docker/Dockerfile .
+      - name: Test the container image
+        run: |
+          docker run --rm --entrypoint python -e PYTHONPATH=/app \
+            --mount "type=bind,source=$PWD/tests,target=/app/tests,readonly" \
+            --mount "type=bind,source=$PWD/example_config.ini,target=/app/example_config.ini,readonly" \
+            tc2-bbs-ci -m unittest discover -s /app/tests -v

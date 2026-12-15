@@ -1,0 +1,6 @@
+**
+!requirements.txt
+!*.py
+!fortunes.txt
+!docker/
+!docker/Dockerfile

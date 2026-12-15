@@ -1,7 +1,23 @@
+name: tc2-bbs-meshcore
+
 services:
-  tc2-bbs-mesh:
-    build: .
-    restart: always
+  tc2-bbs-meshcore:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    restart: unless-stopped
+    devices:
+      - "${SERIAL_PORT:-/dev/ttyUSB0}:/dev/ttyUSB0"
+    group_add:
+      - "${SERIAL_GID:-20}"
     volumes:
-      - ./config:/home/mesh/bbs/config
-    container_name: tc2-bbs-mesh
+      - bbs-data:/data
+      - type: bind
+        source: ../config.ini
+        target: /data/config.ini
+        read_only: true
+        bind:
+          create_host_path: false
+
+volumes:
+  bbs-data:
