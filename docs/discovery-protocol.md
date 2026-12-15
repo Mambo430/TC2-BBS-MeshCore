@@ -68,8 +68,8 @@ Requests and statuses are unauthenticated until a reviewed pairing mechanism
 is in place. A six-byte incoming contact prefix and a matching full key in
 the contact list are not sufficient proof of sender identity. Pending,
 accepted, and denied reports must therefore be displayed as unverified, and
-must never activate sync or establish trust. The protocol does not yet specify
-key-exchange frames; those require a separate security design and review.
+must never activate sync or establish trust. Key-exchange frames are specified in "Key exchange frames" below and still
+require the separate review noted there.
 Never transmit the existing sync secret in these messages.
 
 Pending requests are stored in `pairing_requests` (`pairing_store.py`) and
@@ -104,6 +104,33 @@ survive restarts. Current behavior:
 Retries and duplicates must not create additional requests or reverse an
 existing decision. Denials do not change existing trusted sync peers.
 
+## Key exchange frames
+
+Handshake messages do not fit in one 120-byte DM. Each message is split into
+frames of the form `~BP1|<request-id>|<kind>|<NN part>|<NN count>|<base64url>`.
+Each frame carries at most 54 bytes of payload (72 base64url characters, for a
+frame of at most 118 bytes). Kinds are `1`, `2`, `3` (the three Noise XX
+messages), `I` (initiator confirmation), and `R` (responder confirmation).
+
+- Transfer is stop-and-wait. The sender transmits one frame and waits for
+  `~BP1|<request-id>|K|<kind>|<NN part>` for the same part before sending the
+  next. Only an exact match advances it.
+- The receiver acknowledges every valid frame, including duplicates, so a lost
+  acknowledgement is recovered by retransmission. A gap, a changed count, or a
+  conflicting duplicate is rejected.
+- The Noise prologue binds both Ed25519 identities (initiator first) and the
+  request ID. Each side's Noise static key is fresh for the session.
+- Confirmation is signed by the companion Ed25519 key over
+  `"TC2-BBS pairing confirm v1|" + role + "|" + handshake hash`, and sent
+  encrypted under the Noise transport. The peer verifies it against the pinned
+  key.
+- The sync secret is `HKDF-SHA256(transport key, salt = handshake hash,
+  info = "TC2-BBS sync secret v1")`. It is available only after both
+  confirmations verify.
+
+Retry timers, partial-handshake restart, and storage of derived secrets are
+not yet specified; they belong to the transport integration step.
+
 ## Integration and safety
 
 - Channel setup is off by default; discovery announcements and automatic
@@ -112,10 +139,11 @@ existing decision. Denials do not change existing trusted sync peers.
 - Proposed request safeguards are a per-candidate cooldown, global send and
   receive limits, bounded pending storage, and explicit log messages when a
   limit is reached. Their numeric values remain to be tested and selected.
-- Sync continues to use the existing pairwise HMAC secret. Future pairing must
-  bind both identities, roles, request ID, and transcript to a reviewed
-  authenticated key exchange, with out-of-band verification or a previously
-  established trust policy. It must not use a custom cryptographic protocol.
+- Sync continues to use the existing pairwise HMAC secret. Key exchange for
+  pairing uses the standard `Noise_XX_25519_ChaChaPoly_BLAKE2s` pattern
+  (see the next section), not a custom protocol. Each side then signs the
+  handshake hash with its pinned Ed25519 companion key, and a sync secret is
+  released only after both signatures verify.
 - Existing manual peers remain functional. Pairing grants the same access as
   an existing sync peer: all new mail and bulletins, including deletions.
   Existing direct-peer and no-backfill behavior remains unchanged.

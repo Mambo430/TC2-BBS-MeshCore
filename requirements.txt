@@ -1,2 +1,4 @@
 meshcore==2.3.25
 meshcore-cli==1.6.18
+noiseprotocol==0.3.1
+cryptography==51.0.1
