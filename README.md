@@ -62,7 +62,11 @@ pair must be configured on both ends. Records created before a peer was
 configured are not backfilled.
 
 Each pair needs a distinct, randomly generated 32-byte secret shared securely
-between the two operators. For example, create a file outside the repository:
+between the two operators. A pair normally gets its secret from the pairing
+handshake over the radio (see the discovery protocol), which stores the result
+in the BBS database with the file restricted to mode 0600 for the service user.
+Use a manual secret only for a peer you configure by hand. For example, create
+a file outside the repository:
 
 ```sh
 umask 077
@@ -72,7 +76,9 @@ python -c 'import secrets; print(secrets.token_hex(32))' > /secure/path/peer-bbs
 Never commit the secret or include it in the image. Securely provision the
 same file contents on the other server, and ensure the service user can read
 its local copy. Each companion must have the other companion as a contact.
-On each server add the other companion's full lowercase public key:
+A peer configured by hand cannot be paired over the radio, and a handshake
+never replaces its manual secret. On each server add the other companion's
+full lowercase public key:
 
 ```ini
 [sync]
@@ -211,6 +217,8 @@ and restart with `docker compose -f docker/docker-compose.yaml up -d`.
 For systemd, stop the unit, copy
 `/var/lib/tc2-bbs-meshcore/bulletins.db` securely, then start the unit.
 Back up configuration, customized fortunes, and sync secrets separately.
+The database also holds handshake-derived sync secrets in `sync_secrets`, so
+the backup is as sensitive as the database itself.
 Restoring an old database can also restore pending sync events and old
 tombstones; coordinate recovery with trusted peers.
 
@@ -220,8 +228,11 @@ tombstones; coordinate recovery with trusted peers.
   logs for unknown or ambiguous public-key prefixes.
 - If a channel announcement is missing, verify the configured channel index
   and membership. Channel sends are not acknowledged.
-- If sync stalls, check peer contacts, matching pairwise secret files, and logs
-  on both servers. Queued records can take substantial airtime.
+- If sync stalls, check peer contacts, matching secrets (a `secret_file` for
+  hand-configured peers, or a completed pairing on both servers), and logs on
+  both servers. A failed pairing handshake is retried twice; after that, run
+  `pi` again and have the peer approve the new request. Queued records can take
+  substantial airtime.
 
 ## Local development
 

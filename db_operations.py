@@ -1,4 +1,5 @@
 import logging
+import os
 import sqlite3
 import threading
 import uuid
@@ -9,11 +10,12 @@ from pairing_store import initialize_pairing
 from sync_store import initialize_sync
 
 
+DATABASE_PATH = 'bulletins.db'
 thread_local = threading.local()
 
 def get_db_connection():
     if not hasattr(thread_local, 'connection'):
-        thread_local.connection = sqlite3.connect('bulletins.db')
+        thread_local.connection = sqlite3.connect(DATABASE_PATH)
     return thread_local.connection
 
 def initialize_database():
@@ -46,7 +48,18 @@ def initialize_database():
     conn.commit()
     initialize_sync(conn)
     initialize_pairing(conn)
+    restrict_database_permissions()
     print("Database schema initialized.")
+
+def restrict_database_permissions():
+    """Limit the database and its SQLite side files to the owning service user.
+
+    The database holds handshake-derived sync secrets, so it must not be readable by others.
+    """
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        path = DATABASE_PATH + suffix
+        if os.path.exists(path):
+            os.chmod(path, 0o600)
 
 def add_channel(name, url, bbs_nodes=None, interface=None):
     conn = get_db_connection()

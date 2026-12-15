@@ -13,7 +13,8 @@ from pairing_admin import admin_command_reply
 from pairing_store import (
     HISTORY_SECONDS, MAX_PENDING_INCOMING_PER_PEER, MAX_UNANSWERED_SENDS, PairingError,
     POLL_SECONDS, REQUEST_EXPIRY_SECONDS, create_outgoing_request, decide_incoming_request,
-    initialize_pairing, next_outgoing_request, receive_request, receive_status, record_outgoing_send,
+    initialize_pairing, next_outgoing_request, receive_request, receive_status, record_handshake_outcome,
+    record_outgoing_send,
 )
 
 
@@ -41,6 +42,11 @@ class PairingStoreTests(unittest.TestCase):
         self.assertEqual(create_outgoing_request(self.conn, PEER, REQUEST_2, now=1), REQUEST)
         receive_status(self.conn, PEER, REQUEST, PairingStatus.DENIED, now=2)
         self.assertEqual(create_outgoing_request(self.conn, PEER, REQUEST_2, now=3), REQUEST_2)
+
+    def test_repairing_is_allowed_after_handshake_outcome(self):
+        self.assertEqual(create_outgoing_request(self.conn, PEER, REQUEST, now=0), REQUEST)
+        record_handshake_outcome(self.conn, PEER, REQUEST, "failed", now=1)
+        self.assertEqual(create_outgoing_request(self.conn, PEER, REQUEST_2, now=2), REQUEST_2)
 
     def test_unanswered_request_expires_after_bounded_sends(self):
         create_outgoing_request(self.conn, PEER, REQUEST, now=0)

@@ -22,7 +22,9 @@ from pairing_store import (
     PairingError, next_outgoing_request, receive_request, receive_status, record_outgoing_send,
 )
 from sync_protocol import PREFIX, AckFrame, ProtocolError, ack_frame, data_frames, parse_frame
-from sync_store import SyncError, acknowledge, defer_pending, mark_part_sent, next_pending, receive_part
+from sync_store import (
+    SyncError, acknowledge, defer_pending, load_handshake_secrets, mark_part_sent, next_pending, receive_part,
+)
 from utils import get_user_state, send_message, update_user_state
 
 
@@ -212,7 +214,7 @@ class MeshCoreTransport:
                     logger.info("Discovery channel #bbs-sync is available at index %s", self.discovery_channel)
                 except MeshCoreError as error:
                     logger.error("Discovery channel setup failed: %s; BBS remains available", error)
-            if self.sync_peers or self.discovery_enabled:
+            if self.sync_secrets() or self.discovery_enabled:
                 try:
                     self.local_public_key = normalize_public_key(radio.self_info.get("public_key"))
                 except (AttributeError, ValueError) as error:
@@ -230,8 +232,9 @@ class MeshCoreTransport:
             logger.info("Loaded %s contacts; listening for direct messages", len(contacts))
             events.put_nowait(Event(EventType.MESSAGES_WAITING, {}))
             while True:
+                secrets = self.sync_secrets()
                 try:
-                    event = await asyncio.wait_for(events.get(), timeout=SYNC_POLL_SECONDS) if (self.sync_peers or self.discovery_enabled) else await events.get()
+                    event = await asyncio.wait_for(events.get(), timeout=SYNC_POLL_SECONDS) if (secrets or self.discovery_enabled) else await events.get()
                 except asyncio.TimeoutError:
                     event = None
                 if event is not None and event.type == EventType.DISCONNECTED:
@@ -240,8 +243,8 @@ class MeshCoreTransport:
                     await self.fetch_messages(radio)
                 elif event is not None and event.type == EventType.CONTACT_MSG_RECV:
                     contacts = await self.handle_message(radio, contacts, event)
-                if self.sync_peers:
-                    contacts = await self.send_pending(radio, contacts)
+                if secrets:
+                    contacts = await self.send_pending(radio, contacts, secrets)
                 if self.discovery_enabled:
                     contacts = await self.send_pairing(radio, contacts)
                     await self.handshakes.tick()
@@ -263,9 +266,13 @@ class MeshCoreTransport:
             if result.type == EventType.ERROR:
                 raise MeshCoreError(f"Unable to fetch messages: {result.payload}")
 
-    async def send_pending(self, radio, contacts):
+    def sync_secrets(self):
+        """Secrets for every sync peer: manual peers from configuration and handshake-derived peers from the database."""
+        return {**self.sync_peers, **load_handshake_secrets(get_db_connection())}
+
+    async def send_pending(self, radio, contacts, secrets):
         conn = get_db_connection()
-        item = next_pending(conn, list(self.sync_peers))
+        item = next_pending(conn, list(secrets))
         if item is None:
             return contacts
         peer, event_id, payload, part = item
@@ -275,7 +282,7 @@ class MeshCoreTransport:
             defer_pending(conn, peer, event_id)
             return contacts
         try:
-            frames = data_frames(event_id, payload.encode("utf-8"), self.sync_peers[peer], self.local_public_key, peer)
+            frames = data_frames(event_id, payload.encode("utf-8"), secrets[peer], self.local_public_key, peer)
             if not 0 <= part < len(frames):
                 raise SyncError("Invalid pending part index")
             timestamp = await self.message_timestamp(peer, frames[part])
@@ -370,7 +377,7 @@ class MeshCoreTransport:
         await self.handshakes.receive(sender_id, text)
 
     async def receive_sync(self, radio, contact, sender_id, text):
-        secret = self.sync_peers.get(sender_id)
+        secret = self.sync_secrets().get(sender_id)
         if secret is None or self.local_public_key is None:
             logger.warning("Ignoring sync frame from an unconfigured peer")
             return

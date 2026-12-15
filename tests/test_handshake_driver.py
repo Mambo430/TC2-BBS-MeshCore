@@ -1,18 +1,20 @@
 import asyncio
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
+import db_operations
 from discovery_protocol import PairingStatus
 from handshake_driver import HANDSHAKE_MAX_ATTEMPTS, HANDSHAKE_RETRY_SECONDS, HandshakeDriver
 from handshake_driver import KIND_MSG1 as MSG1
 from pairing_handshake import PREFIX as HANDSHAKE_PREFIX
 from pairing_store import (
-    decide_incoming_request, initialize_pairing, receive_request, receive_status,
-    create_outgoing_request,
+    decide_incoming_request, receive_request, receive_status, create_outgoing_request,
 )
+from sync_store import load_handshake_secrets
 
 
 REQUEST_ID = "0123456789abcdef" * 2
@@ -41,7 +43,8 @@ class Side:
         self.public = self.key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
         self.name = name
         self.conn = sqlite3.connect(":memory:")
-        initialize_pairing(self.conn)
+        with patch("db_operations.get_db_connection", return_value=self.conn):
+            db_operations.initialize_database()
         self.bus = bus
         bus.names[name] = self.public
         self.clock = clock
@@ -98,6 +101,36 @@ class HandshakeDriverTests(unittest.TestCase):
         ]
         self.assertIsNotNone(secrets[0])
         self.assertEqual(secrets[0], secrets[1])
+        for side, other in ((initiator, responder), (responder, initiator)):
+            self.assertEqual(load_handshake_secrets(side.conn), {other.public: secrets[0]})
+
+    def test_failed_attempt_is_retried_under_same_request(self):
+        clock = [0.0]
+        initiator, responder = _pair(clock)
+        initiator.bus.drop = lambda sender, text: sender == "responder"
+        asyncio.run(_run([initiator, responder], HANDSHAKE_MAX_ATTEMPTS + 2, clock, HANDSHAKE_RETRY_SECONDS))
+        self.assertIsNone(initiator.outcome())
+        initiator.bus.drop = lambda sender, text: False
+        asyncio.run(_run([initiator, responder], 40, clock, HANDSHAKE_RETRY_SECONDS))
+        self.assertEqual(initiator.outcome(), "complete")
+        self.assertEqual(responder.outcome(), "complete")
+
+    def test_retries_are_bounded_then_recorded_as_failed(self):
+        clock = [0.0]
+        initiator, responder = _pair(clock)
+        initiator.bus.drop = lambda sender, text: sender == "initiator"
+        asyncio.run(_run([initiator, responder], 200, clock, HANDSHAKE_RETRY_SECONDS))
+        self.assertEqual(initiator.outcome(), "failed")
+        self.assertEqual(initiator.driver._retries, {})
+
+    def test_handshake_is_not_stored_for_peer_configured_by_hand(self):
+        clock = [0.0]
+        initiator, responder = _pair(clock)
+        with initiator.conn:
+            initiator.conn.execute("INSERT INTO sync_peers(peer) VALUES (?)", (responder.public,))
+        asyncio.run(_run([initiator, responder], 10, clock))
+        self.assertEqual(initiator.outcome(), "failed")
+        self.assertEqual(load_handshake_secrets(initiator.conn), {})
 
     def test_unaccepted_request_is_not_answered(self):
         clock = [0.0]
@@ -118,9 +151,7 @@ class HandshakeDriverTests(unittest.TestCase):
         clock = [0.0]
         initiator, responder = _pair(clock)
         initiator.bus.drop = lambda sender, text: sender == "initiator"
-        asyncio.run(_run([initiator], HANDSHAKE_MAX_ATTEMPTS + 2, clock, HANDSHAKE_RETRY_SECONDS))
-        self.assertEqual(initiator.outcome(), "failed")
-        self.assertNotIn(REQUEST_ID, initiator.driver._handshakes)
+        asyncio.run(_run([initiator], 200, clock, HANDSHAKE_RETRY_SECONDS))
 
     def test_lost_ack_is_recovered_by_resending(self):
         clock = [0.0]

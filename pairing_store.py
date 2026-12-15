@@ -86,16 +86,19 @@ def _prune(conn, now):
 def create_outgoing_request(conn, peer, request_id, now=None):
     """Record an outgoing request, or return the active one for the peer.
 
-    A pending or accepted outgoing request suppresses new requests. A denied
-    request may be replaced by a new explicit request.
+    A pending or accepted outgoing request without a handshake outcome suppresses
+    new requests. A denied request, or one whose handshake finished or failed, may
+    be replaced by a new explicit request.
     """
     peer = normalize_public_key(peer)
     _validate_request_id(request_id)
     now = time.time() if now is None else now
     with conn:
         existing = conn.execute(
-            "SELECT request_id FROM pairing_requests WHERE peer=? AND direction='outgoing' "
-            "AND state IN ('pending', 'accepted') ORDER BY created_at LIMIT 1",
+            "SELECT r.request_id FROM pairing_requests r WHERE r.peer=? AND r.direction='outgoing' "
+            "AND r.state IN ('pending', 'accepted') "
+            "AND NOT EXISTS (SELECT 1 FROM pairing_handshake_outcomes o WHERE o.request_id=r.request_id) "
+            "ORDER BY r.created_at LIMIT 1",
             (peer,),
         ).fetchone()
         if existing:

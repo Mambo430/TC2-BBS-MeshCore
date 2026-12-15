@@ -4,7 +4,10 @@ from unittest.mock import patch
 
 import db_operations
 from sync_protocol import MAX_MESSAGE_BYTES, data_frames, parse_frame
-from sync_store import SyncError, acknowledge, configure_peers, mark_part_sent, next_pending, receive_part
+from sync_store import (
+    SyncError, acknowledge, activate_handshake_peer, configure_peers, load_handshake_secrets,
+    mark_part_sent, next_pending, receive_part,
+)
 
 
 ALICE = "ab" * 32
@@ -22,6 +25,22 @@ class SyncStoreTests(unittest.TestCase):
                 db_operations.initialize_database()
         configure_peers(self.a, [BOB])
         configure_peers(self.b, [ALICE, CAROL])
+
+    def test_handshake_secret_survives_manual_reconfiguration(self):
+        dave = "12" * 32
+        self.assertTrue(activate_handshake_peer(self.a, dave, SECRET))
+        configure_peers(self.a, [BOB])
+        self.assertEqual(load_handshake_secrets(self.a), {dave: SECRET})
+
+    def test_manual_peer_is_never_replaced_by_handshake_secret(self):
+        self.assertFalse(activate_handshake_peer(self.b, ALICE, SECRET))
+        self.assertEqual(load_handshake_secrets(self.b), {})
+
+    def test_configuring_a_handshake_peer_by_hand_is_refused(self):
+        dave = "12" * 32
+        activate_handshake_peer(self.a, dave, SECRET)
+        with self.assertRaises(SyncError):
+            configure_peers(self.a, [dave])
 
     def tearDown(self):
         self.a.close()

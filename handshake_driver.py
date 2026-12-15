@@ -9,11 +9,14 @@ from pairing_handshake import (
     AckFrame, HandshakeError, IncomingMessage, OutgoingMessage, PairingSession, parse_frame,
 )
 from pairing_store import accepted_incoming_handshake_open, accepted_outgoing_handshakes, record_handshake_outcome
+from sync_store import activate_handshake_peer
 
 
 HANDSHAKE_RETRY_SECONDS = 30
 HANDSHAKE_MAX_ATTEMPTS = 8
 HANDSHAKE_LINGER_SECONDS = 600
+HANDSHAKE_MAX_RESTARTS = 2
+HANDSHAKE_RESTART_SECONDS = 300
 logger = logging.getLogger(__name__)
 
 
@@ -28,6 +31,7 @@ class _Handshake:
     secret: bytes = None
     sent_confirmation: bool = False
     attempts: int = 0
+    restarts: int = 0
     next_send_at: float = 0
     finished_at: float = None
 
@@ -38,8 +42,10 @@ class HandshakeDriver:
     Messages are sent one frame at a time. Each frame must be acknowledged before
     the next one is sent, and every valid incoming frame is acknowledged, including
     duplicates. A handshake that receives no acknowledgement after
-    HANDSHAKE_MAX_ATTEMPTS sends fails, and the initiator records that outcome so it
-    never restarts automatically.
+    HANDSHAKE_MAX_ATTEMPTS sends fails. An initiator then retries the same request
+    up to HANDSHAKE_MAX_RESTARTS times, waiting HANDSHAKE_RESTART_SECONDS before each
+    retry. Only after the last retry does it record a terminal failure. A completed
+    handshake stores its sync secret in the database.
     """
 
     def __init__(self, conn, local_key, pinned_peers, send, sign, clock=time.monotonic):
@@ -50,6 +56,7 @@ class HandshakeDriver:
         self._sign = sign
         self._clock = clock
         self._handshakes = {}
+        self._retries = {}
 
     async def tick(self):
         now = self._clock()
@@ -57,11 +64,14 @@ class HandshakeDriver:
         for request_id, peer in accepted_outgoing_handshakes(self._conn):
             if request_id in self._handshakes or peer not in self._pinned:
                 continue
+            retry_at, restarts = self._retries.get(request_id, (0, 0))
+            if now < retry_at:
+                continue
             session = PairingSession(True, request_id, self._local, bytes.fromhex(peer))
-            handshake = _Handshake(request_id, peer, session, initiator=True)
+            handshake = _Handshake(request_id, peer, session, initiator=True, restarts=restarts)
             handshake.queue.append(OutgoingMessage(request_id, KIND_MSG1, session.initiator_first_message()))
             self._handshakes[request_id] = handshake
-            logger.info("Starting pairing handshake %s", request_id[:8])
+            logger.info("Starting pairing handshake %s (attempt %s)", request_id[:8], restarts + 1)
         for handshake in list(self._handshakes.values()):
             if handshake.finished_at is not None or not handshake.queue or now < handshake.next_send_at:
                 continue
@@ -195,15 +205,32 @@ class HandshakeDriver:
 
     def _complete(self, handshake):
         handshake.finished_at = self._clock()
-        record_handshake_outcome(self._conn, handshake.peer, handshake.request_id, "complete")
+        self._retries.pop(handshake.request_id, None)
         fingerprint = hashlib.sha256(handshake.secret).hexdigest()[:16]
-        logger.info("Pairing handshake %s complete; sync secret fingerprint %s", handshake.request_id[:8], fingerprint)
+        if activate_handshake_peer(self._conn, handshake.peer, handshake.secret):
+            record_handshake_outcome(self._conn, handshake.peer, handshake.request_id, "complete")
+            logger.info("Pairing handshake %s complete; sync secret fingerprint %s", handshake.request_id[:8], fingerprint)
+        else:
+            # The peer is configured by hand, so its static secret must not be replaced.
+            record_handshake_outcome(self._conn, handshake.peer, handshake.request_id, "failed")
+            logger.error("Pairing handshake %s not stored: peer %s is configured by hand", handshake.request_id[:8], handshake.peer[:12])
 
     def _fail(self, handshake, reason):
-        logger.warning("Pairing handshake %s failed: %s", handshake.request_id[:8], reason)
         self._handshakes.pop(handshake.request_id, None)
-        if handshake.initiator:
-            record_handshake_outcome(self._conn, handshake.peer, handshake.request_id, "failed")
+        if not handshake.initiator:
+            logger.warning("Pairing handshake %s failed: %s", handshake.request_id[:8], reason)
+            return
+        if handshake.restarts < HANDSHAKE_MAX_RESTARTS:
+            retry_at = self._clock() + HANDSHAKE_RESTART_SECONDS
+            self._retries[handshake.request_id] = (retry_at, handshake.restarts + 1)
+            logger.warning(
+                "Pairing handshake %s failed: %s; retrying in %s seconds",
+                handshake.request_id[:8], reason, HANDSHAKE_RESTART_SECONDS,
+            )
+            return
+        self._retries.pop(handshake.request_id, None)
+        logger.warning("Pairing handshake %s failed: %s; retries exhausted", handshake.request_id[:8], reason)
+        record_handshake_outcome(self._conn, handshake.peer, handshake.request_id, "failed")
 
     def _prune(self, now):
         for request_id, handshake in list(self._handshakes.items()):

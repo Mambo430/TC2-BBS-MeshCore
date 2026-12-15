@@ -19,7 +19,7 @@ from config_init import initialize_config, init_cli_parser, merge_config
 from command_handlers import configure_menus
 from db_operations import get_db_connection, initialize_database
 from meshcore_transport import MeshCoreTransport
-from sync_store import configure_peers
+from sync_store import SyncError, configure_peers
 
 # General logging
 logging.basicConfig(
@@ -63,6 +63,9 @@ def main():
         configure_menus(system_config['config'])
         initialize_database()
         configure_peers(get_db_connection(), system_config['sync_peers'])
+    except SyncError as error:
+        logging.error("Invalid sync peer configuration: %s", error)
+        return 1
     except (OSError, sqlite3.Error) as error:
         logging.error("Unable to initialize BBS database: %s", error)
         return 1

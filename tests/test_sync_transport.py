@@ -104,7 +104,7 @@ class SyncTransportTests(unittest.IsolatedAsyncioTestCase):
     async def send_all(self):
         with patch("meshcore_transport.get_db_connection", return_value=self.a):
             while next_pending(self.a, [BOB]) is not None:
-                await self.ta.send_pending(self.ra, self.ra.contacts)
+                await self.ta.send_pending(self.ra, self.ra.contacts, self.ta.sync_secrets())
         self.assertTrue(self.ra.sent)
 
     async def deliver(self, transport, radio, conn, sender, frame):
@@ -167,7 +167,7 @@ class SyncTransportTests(unittest.IsolatedAsyncioTestCase):
         self.ra.acknowledge_radio = False
         with patch("meshcore_transport.get_db_connection", return_value=self.a):
             with self.assertLogs("meshcore_transport", level="WARNING"):
-                await self.ta.send_pending(self.ra, self.ra.contacts)
+                await self.ta.send_pending(self.ra, self.ra.contacts, self.ta.sync_secrets())
         row = self.a.execute("SELECT next_part, due FROM sync_outbox").fetchone()
         self.assertEqual(row[0], 0)
         self.assertGreater(row[1], 0)

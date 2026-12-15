@@ -18,6 +18,10 @@ class SyncError(ValueError):
 def initialize_sync(conn):
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS sync_peers (peer TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS sync_secrets (
+            peer TEXT PRIMARY KEY, secret BLOB NOT NULL CHECK (length(secret) = 32),
+            established_at REAL NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS sync_guard (id INTEGER PRIMARY KEY CHECK(id = 1), receiving INTEGER NOT NULL);
         INSERT OR IGNORE INTO sync_guard VALUES (1, 0);
         CREATE TABLE IF NOT EXISTS sync_outbox (
@@ -81,10 +85,47 @@ def initialize_sync(conn):
 
 
 def configure_peers(conn, peers):
+    """Replace the manually configured peers. Handshake-derived peers are kept as they are."""
     normalized = [normalize_public_key(peer) for peer in peers]
     with conn:
-        conn.execute("DELETE FROM sync_peers")
+        overlap = [
+            peer for peer in normalized
+            if conn.execute("SELECT 1 FROM sync_secrets WHERE peer=?", (peer,)).fetchone()
+        ]
+        if overlap:
+            raise SyncError(f"Configured sync peer {overlap[0][:12]} is already paired; remove it from configuration")
+        conn.execute("DELETE FROM sync_peers WHERE peer NOT IN (SELECT peer FROM sync_secrets)")
         conn.executemany("INSERT INTO sync_peers(peer) VALUES (?)", ((peer,) for peer in normalized))
+
+
+def activate_handshake_peer(conn, peer, secret, now=None):
+    """Store a handshake-derived secret and enable sync with the peer.
+
+    Returns False and changes nothing when the peer is configured by hand, so a
+    manual secret is never replaced by a handshake secret.
+    """
+    peer = normalize_public_key(peer)
+    if not isinstance(secret, bytes) or len(secret) != 32:
+        raise SyncError("Invalid sync secret")
+    now = time.time() if now is None else now
+    with conn:
+        manual = conn.execute(
+            "SELECT 1 FROM sync_peers p WHERE p.peer=? "
+            "AND NOT EXISTS (SELECT 1 FROM sync_secrets s WHERE s.peer=p.peer)",
+            (peer,),
+        ).fetchone()
+        if manual:
+            return False
+        conn.execute(
+            "INSERT OR REPLACE INTO sync_secrets(peer, secret, established_at) VALUES (?, ?, ?)",
+            (peer, secret, now),
+        )
+        conn.execute("INSERT OR IGNORE INTO sync_peers(peer) VALUES (?)", (peer,))
+    return True
+
+
+def load_handshake_secrets(conn):
+    return {peer: bytes(secret) for peer, secret in conn.execute("SELECT peer, secret FROM sync_secrets")}
 
 
 def next_pending(conn, peers, now=None):
