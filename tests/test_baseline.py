@@ -111,8 +111,34 @@ class ConfigurationTests(unittest.TestCase):
                 patch("server.configure_peers"),
             ):
                 server.main()
-            factory.assert_called_once_with("/dev/ttyUSB0", [], None, {})
+            factory.assert_called_once_with("/dev/ttyUSB0", [], None, {}, discovery_enabled=False)
             transport.run.assert_awaited_once()
+
+    def test_discovery_channel_setup_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_config(directory)
+            self.assertFalse(initialize_config(str(path))["discovery_enabled"])
+            path.write_text(path.read_text() + "\n[discovery]\nenabled = true\n")
+            self.assertTrue(initialize_config(str(path))["discovery_enabled"])
+            path.write_text(path.read_text().replace("enabled = true", "enabled = invalid"))
+            with self.assertRaises(ValueError):
+                initialize_config(str(path))
+
+    def test_server_passes_discovery_setting_to_transport(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_config(directory)
+            path.write_text(path.read_text() + "\n[discovery]\nenabled = true\n")
+            transport = MagicMock()
+            transport.run = AsyncMock()
+            with (
+                patch.object(sys, "argv", ["server.py", "--config", str(path)]),
+                patch("server.MeshCoreTransport", return_value=transport) as factory,
+                patch("server.initialize_database"),
+                patch("server.get_db_connection"),
+                patch("server.configure_peers"),
+            ):
+                server.main()
+            factory.assert_called_once_with("/dev/ttyUSB0", [], None, {}, discovery_enabled=True)
 
     def test_announcement_channel_is_optional_and_validated(self):
         with tempfile.TemporaryDirectory() as directory:

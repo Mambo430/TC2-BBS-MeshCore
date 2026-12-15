@@ -118,6 +118,13 @@ configured again. If editing settings while the server is stopped, restart it
 before using the database administrator so its peer list is current. Run only
 one BBS service per database.
 
+Automatic BBS discovery and pairing are not yet available. As groundwork,
+`[discovery] enabled = true` checks for the `#bbs-sync` channel on connection
+and creates it in an empty companion slot if needed. Discovery is off by
+default and does **not** send announcements or pairing requests. Hashtag
+channel keys are public; the channel does not authenticate peers. Setup
+failures are logged without stopping the BBS.
+
 ## Docker Compose
 
 The container uses Python 3.11, builds this checkout, and runs as a non-root

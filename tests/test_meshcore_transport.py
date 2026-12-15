@@ -1,5 +1,6 @@
 import asyncio
 import configparser
+import hashlib
 import sqlite3
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -9,8 +10,10 @@ from meshcore.events import Event
 
 import command_handlers
 import db_operations
+from discovery_protocol import DISCOVERY_CHANNEL
 from meshcore_transport import (
-    CONNECTION_REPLY, MAX_DM_BYTES, MeshCoreError, MeshCoreTransport, split_message,
+    CONNECTION_REPLY, MAX_DM_BYTES, MeshCoreError, MeshCoreTransport,
+    ensure_discovery_channel, split_message,
 )
 from utils import user_states
 
@@ -76,6 +79,71 @@ def direct(key, text="ping"):
     return Event(EventType.CONTACT_MSG_RECV, {
         "pubkey_prefix": key[:12], "text": text, "txt_type": 0,
     })
+
+
+class ChannelRadio:
+    def __init__(self, names):
+        self.commands = self
+        self.slots = [
+            {"channel_idx": index, "channel_name": name, "channel_secret": secret}
+            for index, (name, secret) in enumerate(names)
+        ]
+        self.set_channel = AsyncMock(side_effect=self.create_channel)
+
+    async def send_device_query(self):
+        return Event(EventType.DEVICE_INFO, {"max_channels": len(self.slots)})
+
+    async def get_channel(self, index):
+        return Event(EventType.CHANNEL_INFO, self.slots[index].copy())
+
+    async def create_channel(self, index, name):
+        self.slots[index] = {
+            "channel_idx": index, "channel_name": name,
+            "channel_secret": hashlib.sha256(name.encode("utf-8")).digest()[:16],
+        }
+        return Event(EventType.OK, {})
+
+
+class DiscoveryChannelTests(unittest.IsolatedAsyncioTestCase):
+    async def test_creates_in_first_free_slot_and_reuses_it(self):
+        radio = ChannelRadio([("Public", b"p" * 16), ("", bytes(16)), ("", bytes(16))])
+        self.assertEqual(await ensure_discovery_channel(radio), 1)
+        self.assertEqual(await ensure_discovery_channel(radio), 1)
+        radio.set_channel.assert_awaited_once_with(1, "#bbs-sync")
+        self.assertEqual(radio.slots[0]["channel_name"], "Public")
+
+    async def test_rejects_conflict_or_full_slots_without_overwriting(self):
+        correct = hashlib.sha256(DISCOVERY_CHANNEL.encode("utf-8")).digest()[:16]
+        for slots, reason in (
+            ([("#bbs-sync", b"x" * 16), ("", bytes(16))], "different key"),
+            ([("#bbs-sync", correct), ("#bbs-sync", correct)], "Multiple"),
+            ([("Public", b"p" * 16)], "No free"),
+        ):
+            with self.subTest(reason=reason):
+                radio = ChannelRadio(slots)
+                with self.assertRaisesRegex(MeshCoreError, reason):
+                    await ensure_discovery_channel(radio)
+                radio.set_channel.assert_not_awaited()
+
+    async def test_failed_or_unverifiable_creation_is_reported(self):
+        radio = ChannelRadio([("", bytes(16))])
+        radio.set_channel.side_effect = None
+        radio.set_channel.return_value = Event(EventType.ERROR, {})
+        with self.assertRaisesRegex(MeshCoreError, "create"):
+            await ensure_discovery_channel(radio)
+        radio.set_channel.return_value = Event(EventType.OK, {})
+        with self.assertRaisesRegex(MeshCoreError, "verify"):
+            await ensure_discovery_channel(radio)
+
+    async def test_failed_channel_read_does_not_modify_slots(self):
+        radio = ChannelRadio([("", bytes(16)), ("Public", b"p" * 16)])
+        radio.get_channel = AsyncMock(side_effect=[
+            Event(EventType.CHANNEL_INFO, radio.slots[0]),
+            Event(EventType.ERROR, {}),
+        ])
+        with self.assertRaisesRegex(MeshCoreError, "read"):
+            await ensure_discovery_channel(radio)
+        radio.set_channel.assert_not_awaited()
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):
@@ -229,6 +297,43 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             first.disconnect.assert_awaited_once()
             second.disconnect.assert_awaited_once()
             self.assertEqual(second.sent[0][0], BOB)
+
+    async def test_discovery_setup_is_gated_and_failure_does_not_stop_bbs(self):
+        radio = FakeRadio({ALICE: contact(ALICE)}, [direct(ALICE)])
+        with patch("meshcore_transport.ensure_discovery_channel", new_callable=AsyncMock) as ensure:
+            await self.start_session(radio)
+            await self.wait_until(lambda: radio.sent)
+            ensure.assert_not_awaited()
+
+        radio = FakeRadio({ALICE: contact(ALICE)}, [direct(ALICE)])
+        transport = MeshCoreTransport("/dev/fake", discovery_enabled=True)
+        with patch("meshcore_transport.ensure_discovery_channel", new=AsyncMock(side_effect=MeshCoreError("test"))):
+            with self.assertLogs("meshcore_transport", level="ERROR") as logs:
+                task = asyncio.create_task(transport.run_session(radio))
+                self.addAsyncCleanup(self.stop_session, task)
+                await self.wait_until(lambda: radio.sent)
+            self.assertIn("BBS remains available", "\n".join(logs.output))
+        self.assertEqual(radio.sent[0], (ALICE, CONNECTION_REPLY))
+
+    async def test_discovery_channel_is_checked_again_after_reconnect(self):
+        first = FakeRadio({})
+        second = FakeRadio({BOB: contact(BOB)}, [direct(BOB)])
+        transport = MeshCoreTransport("/dev/fake", discovery_enabled=True)
+        with (
+            patch("meshcore_transport.MeshCore.create_serial", new=AsyncMock(side_effect=[first, second])),
+            patch("meshcore_transport.ensure_discovery_channel", new=AsyncMock(return_value=3)) as ensure,
+        ):
+            task = asyncio.create_task(transport.run())
+            try:
+                await self.wait_until(lambda: EventType.DISCONNECTED in first.subscriptions)
+                first.emit(Event(EventType.DISCONNECTED, {"reason": "serial_disconnect"}))
+                await asyncio.wait_for(self.wait_for_reply(second), 3)
+                self.assertEqual(ensure.await_count, 2)
+                self.assertEqual(transport.discovery_channel, 3)
+            finally:
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
 
     async def wait_for_reply(self, radio):
         while not radio.sent:

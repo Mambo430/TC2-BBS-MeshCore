@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import logging
 import sqlite3
 import time
@@ -8,6 +9,7 @@ from meshcore.events import Event
 
 from identities import matching_contacts, normalize_contact_prefix, normalize_public_key
 from db_operations import get_db_connection
+from discovery_protocol import DISCOVERY_CHANNEL
 from message_processing import process_message
 from sync_protocol import PREFIX, AckFrame, ProtocolError, ack_frame, data_frames, parse_frame
 from sync_store import SyncError, acknowledge, defer_pending, mark_part_sent, next_pending, receive_part
@@ -70,12 +72,58 @@ class MeshCoreError(Exception):
     pass
 
 
+async def ensure_discovery_channel(radio):
+    info = await radio.commands.send_device_query()
+    if info is None or info.type != EventType.DEVICE_INFO:
+        raise MeshCoreError("Unable to query companion channel capacity")
+    capacity = info.payload.get("max_channels")
+    if type(capacity) is not int or not 1 <= capacity <= 256:
+        raise MeshCoreError("Companion did not report a valid channel capacity")
+    expected_key = hashlib.sha256(DISCOVERY_CHANNEL.encode("utf-8")).digest()[:16]
+    matches = []
+    empty = None
+    for index in range(capacity):
+        result = await radio.commands.get_channel(index)
+        if result is None or result.type != EventType.CHANNEL_INFO:
+            raise MeshCoreError(f"Unable to read companion channel {index}")
+        channel = result.payload
+        if (channel.get("channel_idx") != index
+                or not isinstance(channel.get("channel_name"), str)
+                or not isinstance(channel.get("channel_secret"), bytes)
+                or len(channel["channel_secret"]) != 16):
+            raise MeshCoreError(f"Invalid companion channel information at slot {index}")
+        if channel["channel_name"] == DISCOVERY_CHANNEL:
+            if channel["channel_secret"] != expected_key:
+                raise MeshCoreError("#bbs-sync exists with a different key")
+            matches.append(index)
+        elif channel["channel_name"] == "" and empty is None:
+            empty = index
+    if len(matches) > 1:
+        raise MeshCoreError("Multiple #bbs-sync channels found")
+    if matches:
+        return matches[0]
+    if empty is None:
+        raise MeshCoreError("No free companion channel slot for #bbs-sync")
+    result = await radio.commands.set_channel(empty, DISCOVERY_CHANNEL)
+    if result is None or result.type != EventType.OK:
+        raise MeshCoreError("Unable to create #bbs-sync channel")
+    result = await radio.commands.get_channel(empty)
+    if (result is None or result.type != EventType.CHANNEL_INFO
+            or result.payload.get("channel_idx") != empty
+            or result.payload.get("channel_name") != DISCOVERY_CHANNEL
+            or result.payload.get("channel_secret") != expected_key):
+        raise MeshCoreError("Unable to verify the created #bbs-sync channel")
+    return empty
+
+
 class MeshCoreTransport:
-    def __init__(self, port, allowed_nodes=(), announcement_channel=None, sync_peers=None):
+    def __init__(self, port, allowed_nodes=(), announcement_channel=None, sync_peers=None, discovery_enabled=False):
         self.port = port
         self.allowed_nodes = allowed_nodes
         self.announcement_channel = announcement_channel
         self.sync_peers = sync_peers or {}
+        self.discovery_enabled = discovery_enabled
+        self.discovery_channel = None
         self.local_public_key = None
         self.sent_second = None
         self.sent_this_second = set()
@@ -143,6 +191,13 @@ class MeshCoreTransport:
             )
         ]
         try:
+            self.discovery_channel = None
+            if self.discovery_enabled:
+                try:
+                    self.discovery_channel = await ensure_discovery_channel(radio)
+                    logger.info("Discovery channel #bbs-sync is available at index %s", self.discovery_channel)
+                except MeshCoreError as error:
+                    logger.error("Discovery channel setup failed: %s; BBS remains available", error)
             if self.sync_peers:
                 try:
                     self.local_public_key = normalize_public_key(radio.self_info.get("public_key"))
@@ -155,7 +210,7 @@ class MeshCoreTransport:
             events.put_nowait(Event(EventType.MESSAGES_WAITING, {}))
             while True:
                 try:
-                    event = await asyncio.wait_for(events.get(), timeout=SYNC_POLL_SECONDS) if self.sync_peers else await events.get()
+                    event = await asyncio.wait_for(events.get(), timeout=SYNC_POLL_SECONDS) if (self.sync_peers or self.discovery_enabled) else await events.get()
                 except asyncio.TimeoutError:
                     event = None
                 if event is not None and event.type == EventType.DISCONNECTED:

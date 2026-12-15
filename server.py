@@ -73,6 +73,7 @@ def main():
         asyncio.run(run_until_stopped(MeshCoreTransport(
             system_config['port'], system_config['allowed_nodes'],
             system_config['announcement_channel'], system_config['sync_peers'],
+            discovery_enabled=system_config['discovery_enabled'],
         )))
     except (KeyboardInterrupt, asyncio.CancelledError):
         logging.info("Shutting down the server...")
