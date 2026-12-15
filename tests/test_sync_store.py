@@ -3,10 +3,11 @@ import unittest
 from unittest.mock import patch
 
 import db_operations
+from pairing_admin import admin_command_reply
 from sync_protocol import MAX_MESSAGE_BYTES, data_frames, parse_frame
 from sync_store import (
     SyncError, acknowledge, activate_handshake_peer, configure_peers, load_handshake_secrets,
-    mark_part_sent, next_pending, receive_part,
+    mark_part_sent, next_pending, receive_part, revoke_handshake_peer,
 )
 
 
@@ -41,6 +42,14 @@ class SyncStoreTests(unittest.TestCase):
         activate_handshake_peer(self.a, dave, SECRET)
         with self.assertRaises(SyncError):
             configure_peers(self.a, [dave])
+
+    def test_revocation_removes_handshake_peer_but_not_manual_peer(self):
+        dave = "12" * 32
+        activate_handshake_peer(self.a, dave, SECRET)
+        self.assertIn("revoked", admin_command_reply(self.a, f"pv {dave[:8]}", []))
+        self.assertEqual(load_handshake_secrets(self.a), {})
+        self.assertNotIn(dave, [row[0] for row in self.a.execute("SELECT peer FROM sync_peers")])
+        self.assertFalse(revoke_handshake_peer(self.a, BOB))
 
     def tearDown(self):
         self.a.close()

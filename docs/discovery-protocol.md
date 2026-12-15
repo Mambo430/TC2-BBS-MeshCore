@@ -87,6 +87,9 @@ survive restarts. Current behavior:
     The prefix must be at least 8 hex characters and match exactly one request.
   - `pi <prefix>` starts an outgoing request to a pinned peer whose key matches
     the prefix uniquely.
+  - `pv <prefix>` revokes a handshake-paired peer's sync secret and removes it
+    from sync. Manually configured peers are not affected. Re-pairing needs a new
+    request approved by an administrator.
   The peer learns the decision on its next `Q` poll. Acceptance records the
   decision only and never activates sync.
 - Outgoing requests are created by `pi` or the store API. Each attempt counts,

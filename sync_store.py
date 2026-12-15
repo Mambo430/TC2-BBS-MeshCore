@@ -128,6 +128,20 @@ def load_handshake_secrets(conn):
     return {peer: bytes(secret) for peer, secret in conn.execute("SELECT peer, secret FROM sync_secrets")}
 
 
+def revoke_handshake_peer(conn, peer):
+    """Remove a handshake-derived secret and stop syncing with that peer.
+
+    Returns False for manually configured peers and for unknown peers.
+    """
+    peer = normalize_public_key(peer)
+    with conn:
+        cursor = conn.execute("DELETE FROM sync_secrets WHERE peer=?", (peer,))
+        if cursor.rowcount == 0:
+            return False
+        conn.execute("DELETE FROM sync_peers WHERE peer=?", (peer,))
+    return True
+
+
 def next_pending(conn, peers, now=None):
     if not peers:
         return None
