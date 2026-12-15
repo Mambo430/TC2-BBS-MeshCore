@@ -20,6 +20,7 @@ from utils import user_states
 
 ALICE = "aabbccddeeff" + "11" * 26
 BOB = "112233445566" + "22" * 26
+SELF = "33" * 32
 
 
 class FakeSubscription:
@@ -40,6 +41,7 @@ class FakeRadio:
         self.sent = []
         self.channel_sent = []
         self.commands = self
+        self.self_info = {"public_key": SELF}
         self.get_contacts_count = 0
         self.disconnect = AsyncMock()
 

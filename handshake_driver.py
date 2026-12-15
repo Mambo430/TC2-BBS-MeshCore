@@ -1,0 +1,216 @@
+import hashlib
+import logging
+import time
+from collections import deque
+from dataclasses import dataclass, field
+
+from pairing_handshake import (
+    KIND_INITIATOR_CONFIRM, KIND_MSG1, KIND_MSG2, KIND_MSG3, KIND_RESPONDER_CONFIRM,
+    AckFrame, HandshakeError, IncomingMessage, OutgoingMessage, PairingSession, parse_frame,
+)
+from pairing_store import accepted_incoming_handshake_open, accepted_outgoing_handshakes, record_handshake_outcome
+
+
+HANDSHAKE_RETRY_SECONDS = 30
+HANDSHAKE_MAX_ATTEMPTS = 8
+HANDSHAKE_LINGER_SECONDS = 600
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _Handshake:
+    request_id: str
+    peer: str
+    session: PairingSession
+    initiator: bool
+    queue: deque = field(default_factory=deque)
+    incoming: dict = field(default_factory=dict)
+    secret: bytes = None
+    sent_confirmation: bool = False
+    attempts: int = 0
+    next_send_at: float = 0
+    finished_at: float = None
+
+
+class HandshakeDriver:
+    """Runs chunked Noise XX pairing handshakes over direct messages.
+
+    Messages are sent one frame at a time. Each frame must be acknowledged before
+    the next one is sent, and every valid incoming frame is acknowledged, including
+    duplicates. A handshake that receives no acknowledgement after
+    HANDSHAKE_MAX_ATTEMPTS sends fails, and the initiator records that outcome so it
+    never restarts automatically.
+    """
+
+    def __init__(self, conn, local_key, pinned_peers, send, sign, clock=time.monotonic):
+        self._conn = conn
+        self._local = bytes.fromhex(local_key)
+        self._pinned = frozenset(pinned_peers)
+        self._send = send
+        self._sign = sign
+        self._clock = clock
+        self._handshakes = {}
+
+    async def tick(self):
+        now = self._clock()
+        self._prune(now)
+        for request_id, peer in accepted_outgoing_handshakes(self._conn):
+            if request_id in self._handshakes or peer not in self._pinned:
+                continue
+            session = PairingSession(True, request_id, self._local, bytes.fromhex(peer))
+            handshake = _Handshake(request_id, peer, session, initiator=True)
+            handshake.queue.append(OutgoingMessage(request_id, KIND_MSG1, session.initiator_first_message()))
+            self._handshakes[request_id] = handshake
+            logger.info("Starting pairing handshake %s", request_id[:8])
+        for handshake in list(self._handshakes.values()):
+            if handshake.finished_at is not None or not handshake.queue or now < handshake.next_send_at:
+                continue
+            if handshake.attempts >= HANDSHAKE_MAX_ATTEMPTS:
+                self._fail(handshake, "no acknowledgement from the peer")
+                continue
+            handshake.attempts += 1
+            handshake.next_send_at = now + HANDSHAKE_RETRY_SECONDS
+            await self._send(handshake.peer, handshake.queue[0].current())
+
+    async def receive(self, peer, text):
+        try:
+            frame = parse_frame(text)
+        except HandshakeError as error:
+            logger.warning("Rejected handshake frame: %s", error)
+            return
+        if isinstance(frame, AckFrame):
+            self._receive_ack(peer, frame)
+        else:
+            await self._receive_data(peer, frame)
+
+    def _receive_ack(self, peer, frame):
+        handshake = self._handshakes.get(frame.request_id)
+        if handshake is None or handshake.peer != peer or handshake.finished_at is not None:
+            return
+        if not handshake.queue or not handshake.queue[0].acknowledge(frame):
+            return
+        handshake.attempts = 0
+        handshake.next_send_at = 0
+        while handshake.queue and handshake.queue[0].done:
+            handshake.queue.popleft()
+        if handshake.secret is not None and not handshake.queue:
+            self._complete(handshake)
+
+    async def _receive_data(self, peer, frame):
+        handshake = self._handshakes.get(frame.request_id)
+        if handshake is not None and handshake.peer != peer:
+            return
+        if handshake is not None and self._restarts(handshake, frame):
+            logger.info("Peer restarted pairing handshake %s", frame.request_id[:8])
+            del self._handshakes[frame.request_id]
+            handshake = None
+        if handshake is None:
+            if frame.kind != KIND_MSG1 or peer not in self._pinned:
+                return
+            if not accepted_incoming_handshake_open(self._conn, peer, frame.request_id):
+                return
+            session = PairingSession(False, frame.request_id, self._local, bytes.fromhex(peer))
+            handshake = _Handshake(frame.request_id, peer, session, initiator=False)
+            self._handshakes[frame.request_id] = handshake
+        # Finished handshakes still acknowledge retransmissions, so the peer can finish too.
+        # IncomingMessage returns a payload only once, so no step runs twice.
+        if not self._expected(handshake, frame.kind):
+            return
+        message = handshake.incoming.get(frame.kind)
+        if message is None:
+            if not self._gate_open(handshake, frame.kind):
+                return
+            message = handshake.incoming[frame.kind] = IncomingMessage(frame.request_id, frame.kind)
+        try:
+            ack, payload = message.accept(frame)
+        except HandshakeError as error:
+            logger.warning("Rejected handshake part: %s", error)
+            return
+        if payload is not None:
+            try:
+                await self._handle(handshake, frame.kind, payload)
+            except HandshakeError as error:
+                self._fail(handshake, str(error))
+                return
+        await self._send(peer, ack)
+
+    def _restarts(self, handshake, frame):
+        # A restarted initiator begins again at msg1 part 0 with a new ephemeral key.
+        if handshake.initiator or frame.kind != KIND_MSG1 or frame.index != 0:
+            return False
+        if handshake.secret is not None or KIND_MSG1 not in handshake.incoming:
+            return False
+        try:
+            handshake.incoming[KIND_MSG1].accept(frame)
+        except HandshakeError:
+            return True
+        return False
+
+    @staticmethod
+    def _expected(handshake, kind):
+        if handshake.initiator:
+            return kind in (KIND_MSG2, KIND_RESPONDER_CONFIRM)
+        return kind in (KIND_MSG1, KIND_MSG3, KIND_INITIATOR_CONFIRM)
+
+    @staticmethod
+    def _gate_open(handshake, kind):
+        if handshake.initiator:
+            return kind == KIND_MSG2 or (kind == KIND_RESPONDER_CONFIRM and handshake.sent_confirmation)
+        if kind == KIND_MSG3:
+            return _complete_message(handshake, KIND_MSG1)
+        if kind == KIND_INITIATOR_CONFIRM:
+            return _complete_message(handshake, KIND_MSG3)
+        return kind == KIND_MSG1
+
+    async def _handle(self, handshake, kind, payload):
+        session = handshake.session
+        rid = handshake.request_id
+        if kind == KIND_MSG1:
+            handshake.queue.append(OutgoingMessage(rid, KIND_MSG2, session.responder_handle_first(payload)))
+        elif kind == KIND_MSG2:
+            handshake.queue.append(OutgoingMessage(rid, KIND_MSG3, session.initiator_handle_second(payload)))
+            signature = await self._sign_confirmation(session)
+            handshake.queue.append(OutgoingMessage(rid, KIND_INITIATOR_CONFIRM, session.seal_confirmation(signature)))
+            handshake.sent_confirmation = True
+        elif kind == KIND_MSG3:
+            session.responder_handle_third(payload)
+        elif kind == KIND_INITIATOR_CONFIRM:
+            session.open_confirmation(payload)
+            signature = await self._sign_confirmation(session)
+            handshake.queue.append(OutgoingMessage(rid, KIND_RESPONDER_CONFIRM, session.seal_confirmation(signature)))
+            handshake.secret = session.sync_secret()
+        elif kind == KIND_RESPONDER_CONFIRM:
+            session.open_confirmation(payload)
+            handshake.secret = session.sync_secret()
+            # The responder sends its confirmation only after receiving ours, so this
+            # confirmation proves that our final message arrived. Nothing else is pending.
+            handshake.queue.clear()
+            self._complete(handshake)
+
+    async def _sign_confirmation(self, session):
+        signature = await self._sign(session.confirmation_input())
+        if not isinstance(signature, bytes):
+            raise HandshakeError("Unable to sign the pairing confirmation")
+        return signature
+
+    def _complete(self, handshake):
+        handshake.finished_at = self._clock()
+        record_handshake_outcome(self._conn, handshake.peer, handshake.request_id, "complete")
+        fingerprint = hashlib.sha256(handshake.secret).hexdigest()[:16]
+        logger.info("Pairing handshake %s complete; sync secret fingerprint %s", handshake.request_id[:8], fingerprint)
+
+    def _fail(self, handshake, reason):
+        logger.warning("Pairing handshake %s failed: %s", handshake.request_id[:8], reason)
+        self._handshakes.pop(handshake.request_id, None)
+        if handshake.initiator:
+            record_handshake_outcome(self._conn, handshake.peer, handshake.request_id, "failed")
+
+    def _prune(self, now):
+        for request_id, handshake in list(self._handshakes.items()):
+            if handshake.finished_at is not None and now - handshake.finished_at >= HANDSHAKE_LINGER_SECONDS:
+                del self._handshakes[request_id]
+
+
+def _complete_message(handshake, kind):
+    message = handshake.incoming.get(kind)
+    return message is not None and message.complete

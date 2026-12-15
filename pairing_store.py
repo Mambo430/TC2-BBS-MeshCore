@@ -42,6 +42,12 @@ def initialize_pairing(conn):
         );
         CREATE INDEX IF NOT EXISTS pairing_requests_due
             ON pairing_requests (direction, state, next_action_at);
+        CREATE TABLE IF NOT EXISTS pairing_handshake_outcomes (
+            request_id TEXT PRIMARY KEY,
+            peer TEXT NOT NULL,
+            state TEXT NOT NULL CHECK (state IN ('complete', 'failed')),
+            updated_at REAL NOT NULL
+        );
     """)
 
 
@@ -242,3 +248,41 @@ def receive_status(conn, peer, request_id, status, now=None):
             (state, now, now, request_id),
         )
         return True
+
+
+def accepted_outgoing_handshakes(conn):
+    """Return (request_id, peer) for accepted outgoing requests without a handshake outcome."""
+    return conn.execute(
+        "SELECT r.request_id, r.peer FROM pairing_requests r "
+        "WHERE r.direction='outgoing' AND r.state='accepted' "
+        "AND NOT EXISTS (SELECT 1 FROM pairing_handshake_outcomes o WHERE o.request_id=r.request_id) "
+        "ORDER BY r.created_at"
+    ).fetchall()
+
+
+def accepted_incoming_handshake_open(conn, peer, request_id):
+    """Return True when an accepted incoming request may start a handshake from this peer."""
+    peer = normalize_public_key(peer)
+    _validate_request_id(request_id)
+    row = conn.execute(
+        "SELECT 1 FROM pairing_requests r "
+        "WHERE r.request_id=? AND r.peer=? AND r.direction='incoming' AND r.state='accepted' "
+        "AND NOT EXISTS (SELECT 1 FROM pairing_handshake_outcomes o WHERE o.request_id=r.request_id)",
+        (request_id, peer),
+    ).fetchone()
+    return row is not None
+
+
+def record_handshake_outcome(conn, peer, request_id, state, now=None):
+    """Persist a terminal handshake outcome so that a completed or failed handshake never restarts."""
+    if state not in ("complete", "failed"):
+        raise PairingError("Invalid handshake outcome")
+    peer = normalize_public_key(peer)
+    _validate_request_id(request_id)
+    now = time.time() if now is None else now
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO pairing_handshake_outcomes (request_id, peer, state, updated_at) "
+            "VALUES (?, ?, ?, ?)",
+            (request_id, peer, state, now),
+        )

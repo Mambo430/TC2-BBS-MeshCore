@@ -128,8 +128,25 @@ messages), `I` (initiator confirmation), and `R` (responder confirmation).
   info = "TC2-BBS sync secret v1")`. It is available only after both
   confirmations verify.
 
-Retry timers, partial-handshake restart, and storage of derived secrets are
-not yet specified; they belong to the transport integration step.
+Transport behaviour:
+
+- The initiator resends its outstanding frame every 30 seconds and fails the
+  handshake after 8 unanswered attempts. The responder does not time out on its
+  own; it only answers frames it receives.
+- A finished handshake keeps re-acknowledging retransmitted frames for 10
+  minutes, so a lost final acknowledgement does not strand the peer.
+- Outcomes are stored in `pairing_handshake_outcomes` as `complete` or
+  `failed`. Only the initiator records `failed`.
+- A handshake is answered only when an accepted incoming request exists for
+  that peer and request ID.
+- Known gap: if the responder's final acknowledgement is lost after the
+  initiator completes, the initiator holds a secret the responder never
+  accepted. Sync does not use the secret until it is activated, so this is
+  flagged rather than handled.
+- Known gap: a failed initiator leaves its outgoing request `accepted`, so `pi`
+  cannot start a new handshake for that peer. Re-pairing after failure needs a
+  decision.
+- Storage of derived secrets is not yet specified.
 
 ## Integration and safety
 

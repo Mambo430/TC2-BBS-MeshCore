@@ -1,4 +1,5 @@
 import asyncio
+import functools
 import hashlib
 import logging
 import sqlite3
@@ -7,6 +8,7 @@ from collections import OrderedDict
 from meshcore import EventType, MeshCore
 from meshcore.events import Event
 
+from handshake_driver import HandshakeDriver
 from identities import matching_contacts, normalize_contact_prefix, normalize_public_key
 from db_operations import get_db_connection
 from discovery_protocol import (
@@ -15,6 +17,7 @@ from discovery_protocol import (
 )
 from message_processing import process_message
 from pairing_admin import admin_command_reply
+from pairing_handshake import PREFIX as HANDSHAKE_PREFIX
 from pairing_store import (
     PairingError, next_outgoing_request, receive_request, receive_status, record_outgoing_send,
 )
@@ -135,6 +138,7 @@ class MeshCoreTransport:
         self.pairing_peers = tuple(pairing_peers)
         self.discovery_channel = None
         self.local_public_key = None
+        self.handshakes = None
         self.sent_second = None
         self.sent_this_second = set()
         self.received = OrderedDict()
@@ -208,13 +212,20 @@ class MeshCoreTransport:
                     logger.info("Discovery channel #bbs-sync is available at index %s", self.discovery_channel)
                 except MeshCoreError as error:
                     logger.error("Discovery channel setup failed: %s; BBS remains available", error)
-            if self.sync_peers:
+            if self.sync_peers or self.discovery_enabled:
                 try:
                     self.local_public_key = normalize_public_key(radio.self_info.get("public_key"))
                 except (AttributeError, ValueError) as error:
                     raise MeshCoreError("Companion did not report a valid public key") from error
-                if self.local_public_key in self.sync_peers:
-                    raise MeshCoreError("The companion cannot be its own sync peer")
+            if self.local_public_key in self.sync_peers:
+                raise MeshCoreError("The companion cannot be its own sync peer")
+            self.handshakes = None
+            if self.discovery_enabled:
+                self.handshakes = HandshakeDriver(
+                    get_db_connection(), self.local_public_key, self.pairing_peers,
+                    send=functools.partial(self.send_handshake, radio),
+                    sign=functools.partial(self.sign_handshake, radio),
+                )
             contacts = await self.get_contacts(radio)
             logger.info("Loaded %s contacts; listening for direct messages", len(contacts))
             events.put_nowait(Event(EventType.MESSAGES_WAITING, {}))
@@ -233,6 +244,7 @@ class MeshCoreTransport:
                     contacts = await self.send_pending(radio, contacts)
                 if self.discovery_enabled:
                     contacts = await self.send_pairing(radio, contacts)
+                    await self.handshakes.tick()
         finally:
             for subscription in subscriptions:
                 subscription.unsubscribe()
@@ -329,6 +341,34 @@ class MeshCoreTransport:
         except (DiscoveryProtocolError, PairingError, sqlite3.Error) as error:
             logger.warning("Rejected pairing frame: %s", error)
 
+    async def send_handshake(self, radio, peer, text):
+        contacts = await self.get_contacts(radio)
+        _, contact = await self.resolve_contact(radio, contacts, peer)
+        if contact is None:
+            logger.error("Cannot send pairing handshake: peer contact is unknown or ambiguous")
+            return False
+        timestamp = await self.message_timestamp(peer, text)
+        result = await radio.commands.send_msg_with_retry(contact, text, timestamp=timestamp)
+        if result is None or result.type != EventType.MSG_SENT:
+            logger.warning("Pairing handshake frame was not acknowledged by the companion")
+            return False
+        return True
+
+    async def sign_handshake(self, radio, data):
+        result = await radio.commands.sign(data)
+        if result is None or result.type != EventType.SIGNATURE:
+            return None
+        return result.payload.get("signature")
+
+    async def receive_handshake(self, sender_id, text):
+        if not self.discovery_enabled or self.handshakes is None:
+            logger.info("Ignoring pairing handshake frame: discovery is disabled")
+            return
+        if sender_id not in self.pairing_peers:
+            logger.info("Ignoring pairing handshake from a peer that is not pinned: %s", sender_id[:12])
+            return
+        await self.handshakes.receive(sender_id, text)
+
     async def receive_sync(self, radio, contact, sender_id, text):
         secret = self.sync_peers.get(sender_id)
         if secret is None or self.local_public_key is None:
@@ -384,6 +424,9 @@ class MeshCoreTransport:
             return contacts
         if text.startswith(PAIRING_PREFIX):
             await self.receive_pairing(radio, matches[0], sender_id, text)
+            return contacts
+        if text.startswith(HANDSHAKE_PREFIX):
+            await self.receive_handshake(sender_id, text)
             return contacts
         if self.received_before(sender_id, payload):
             logger.info("Ignoring repeated direct message from %s", sender_id[:12])
