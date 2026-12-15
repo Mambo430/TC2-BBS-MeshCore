@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime
 
 from identities import normalize_public_key
+from pairing_store import initialize_pairing
 from sync_store import initialize_sync
 
 
@@ -44,6 +45,7 @@ def initialize_database():
                 );''')
     conn.commit()
     initialize_sync(conn)
+    initialize_pairing(conn)
     print("Database schema initialized.")
 
 def add_channel(name, url, bbs_nodes=None, interface=None):

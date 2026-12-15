@@ -9,8 +9,14 @@ from meshcore.events import Event
 
 from identities import matching_contacts, normalize_contact_prefix, normalize_public_key
 from db_operations import get_db_connection
-from discovery_protocol import DISCOVERY_CHANNEL
+from discovery_protocol import (
+    DISCOVERY_CHANNEL, PAIRING_PREFIX, DiscoveryProtocolError, PairingRequest,
+    PairingResponse, pairing_request_frame, pairing_response_frame, parse_pairing_frame,
+)
 from message_processing import process_message
+from pairing_store import (
+    PairingError, next_outgoing_request, receive_request, receive_status, record_outgoing_send,
+)
 from sync_protocol import PREFIX, AckFrame, ProtocolError, ack_frame, data_frames, parse_frame
 from sync_store import SyncError, acknowledge, defer_pending, mark_part_sent, next_pending, receive_part
 from utils import get_user_state, send_message, update_user_state
@@ -221,6 +227,8 @@ class MeshCoreTransport:
                     contacts = await self.handle_message(radio, contacts, event)
                 if self.sync_peers:
                     contacts = await self.send_pending(radio, contacts)
+                if self.discovery_enabled:
+                    contacts = await self.send_pairing(radio, contacts)
         finally:
             for subscription in subscriptions:
                 subscription.unsubscribe()
@@ -275,6 +283,45 @@ class MeshCoreTransport:
             return contacts, matches[0]
         return contacts, None
 
+    async def send_pairing(self, radio, contacts):
+        conn = get_db_connection()
+        item = next_outgoing_request(conn)
+        if item is None:
+            return contacts
+        peer, request_id, _ = item
+        contacts, contact = await self.resolve_contact(radio, contacts, peer)
+        if contact is None:
+            logger.error("Cannot send pairing request: peer contact is unknown or ambiguous")
+        else:
+            frame = pairing_request_frame(request_id)
+            timestamp = await self.message_timestamp(peer, frame)
+            result = await radio.commands.send_msg_with_retry(contact, frame, timestamp=timestamp)
+            if result is None or result.type != EventType.MSG_SENT:
+                logger.warning("Pairing request was not acknowledged by the companion")
+        # Every attempt is counted so that an unreachable peer expires instead of retrying forever.
+        record_outgoing_send(conn, request_id)
+        return contacts
+
+    async def receive_pairing(self, radio, contact, sender_id, text):
+        if not self.discovery_enabled:
+            logger.info("Ignoring pairing frame: discovery is disabled")
+            return
+        conn = get_db_connection()
+        try:
+            frame = parse_pairing_frame(text)
+            if isinstance(frame, PairingRequest):
+                status = receive_request(conn, sender_id, frame.request_id)
+                reply = pairing_response_frame(frame.request_id, status)
+                timestamp = await self.message_timestamp(sender_id, reply)
+                result = await radio.commands.send_msg_with_retry(contact, reply, timestamp=timestamp)
+                if result is None or result.type != EventType.MSG_SENT:
+                    logger.warning("Pairing response was not acknowledged by the companion")
+            elif isinstance(frame, PairingResponse):
+                if not receive_status(conn, sender_id, frame.request_id, frame.status):
+                    logger.info("Ignoring pairing status for an unknown or closed request")
+        except (DiscoveryProtocolError, PairingError, sqlite3.Error) as error:
+            logger.warning("Rejected pairing frame: %s", error)
+
     async def receive_sync(self, radio, contact, sender_id, text):
         secret = self.sync_peers.get(sender_id)
         if secret is None or self.local_public_key is None:
@@ -327,6 +374,9 @@ class MeshCoreTransport:
         sender_id = normalize_public_key(matches[0]["public_key"])
         if text.startswith(PREFIX):
             await self.receive_sync(radio, matches[0], sender_id, text)
+            return contacts
+        if text.startswith(PAIRING_PREFIX):
+            await self.receive_pairing(radio, matches[0], sender_id, text)
             return contacts
         if self.received_before(sender_id, payload):
             logger.info("Ignoring repeated direct message from %s", sender_id[:12])

@@ -120,10 +120,13 @@ one BBS service per database.
 
 Automatic BBS discovery and pairing are not yet available. As groundwork,
 `[discovery] enabled = true` checks for the `#bbs-sync` channel on connection
-and creates it in an empty companion slot if needed. Discovery is off by
-default and does **not** send announcements or pairing requests. Hashtag
+and creates it in an empty companion slot if needed. When enabled, the BBS also
+stores incoming pairing requests and sends its own pending requests and status
+replies. These are unverified, never automatically accepted, and never activate
+sync. Discovery is off by default and does **not** send announcements. Hashtag
 channel keys are public; the channel does not authenticate peers. Setup
-failures are logged without stopping the BBS.
+failures are logged without stopping the BBS. See the experimental
+[discovery protocol draft](docs/discovery-protocol.md).
 
 ## Docker Compose
 
