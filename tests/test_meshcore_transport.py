@@ -10,7 +10,7 @@ from meshcore.events import Event
 
 import command_handlers
 import db_operations
-from discovery_protocol import DISCOVERY_CHANNEL
+from discovery_protocol import DISCOVERY_CHANNEL, pairing_request_frame
 from meshcore_transport import (
     CONNECTION_REPLY, MAX_DM_BYTES, MeshCoreError, MeshCoreTransport,
     ensure_discovery_channel, split_message,
@@ -376,6 +376,33 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             await transport.handle_message(radio, radio.contacts, direct(ALICE, text))
         self.assertEqual(db_operations.get_channels(), [("Local", "key")])
         self.assertTrue(any("Channel URL: key" in msg for _, msg in radio.sent))
+
+    async def test_administrator_approves_pinned_pairing_request_and_peer_learns_it(self):
+        request = "2" * 32
+        radio = FakeRadio({ALICE: contact(ALICE, "Alice"), BOB: contact(BOB, "Bob")})
+        transport = MeshCoreTransport("/dev/fake", discovery_enabled=True,
+                                      admin_keys=[ALICE], pairing_peers=[BOB])
+        await transport.receive_pairing(radio, contact(BOB, "Bob"), BOB, pairing_request_frame(request))
+        await transport.handle_message(radio, radio.contacts, direct(BOB, f"pa {request[:8]}"))
+        self.assertEqual(self.connection.execute("SELECT state FROM pairing_requests").fetchone()[0], "pending")
+        await transport.handle_message(radio, radio.contacts, direct(ALICE, "pr"))
+        self.assertTrue(any(key == ALICE and request[:8] in msg for key, msg in radio.sent))
+        await transport.handle_message(radio, radio.contacts, direct(ALICE, f"pa {request[:8]}"))
+        await transport.receive_pairing(radio, contact(BOB, "Bob"), BOB, pairing_request_frame(request))
+        self.assertEqual(radio.sent[-1], (BOB, f"~BH1|S|{request}|A"))
+
+    async def test_unpinned_peers_cannot_pair_and_only_pinned_keys_can_be_initiated(self):
+        radio = FakeRadio({ALICE: contact(ALICE, "Alice"), BOB: contact(BOB, "Bob")})
+        transport = MeshCoreTransport("/dev/fake", discovery_enabled=True,
+                                      admin_keys=[ALICE], pairing_peers=[BOB])
+        await transport.receive_pairing(radio, contact(ALICE, "Alice"), ALICE, pairing_request_frame("3" * 32))
+        self.assertEqual(self.connection.execute("SELECT COUNT(*) FROM pairing_requests").fetchone()[0], 0)
+        await transport.handle_message(radio, radio.contacts, direct(ALICE, f"pi {ALICE[:8]}"))
+        self.assertTrue(any("No unique pinned peer" in msg for key, msg in radio.sent if key == ALICE))
+        await transport.handle_message(radio, radio.contacts, direct(ALICE, f"pi {BOB[:8]}"))
+        self.assertEqual(self.connection.execute(
+            "SELECT peer, direction FROM pairing_requests"
+        ).fetchall(), [(BOB, "outgoing")])
 
     async def test_bare_quick_command_reports_usage(self):
         radio = FakeRadio({ALICE: contact(ALICE)})

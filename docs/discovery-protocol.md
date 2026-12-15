@@ -77,28 +77,38 @@ survive restarts. Current behavior:
 
 - Incoming `Q` is recorded as pending and answered `P`. It is never accepted
   automatically. A repeated `Q` reports the stored state without changing it.
-  A request ID already used by another peer or direction is rejected.
-- Outgoing requests are created only by the store API; no BBS command starts
-  them yet. Each attempt counts, including radio failures and unresolved
-  contacts. An outgoing request is retried hourly, up to 12 unanswered sends,
-  and expires after 7 days. After a `P` reply, the BBS polls every 6 hours
-  until a decision or expiry, with no send limit beyond expiry.
+  A request ID already used by another peer or direction is rejected. Incoming
+  `Q` from a sender whose full key is not in `[discovery] pairing_peers` is
+  ignored; this pinned-key rule is the operator's candidate list.
+- Administrators (full 64-hex keys in `[discovery] admin_keys`) manage requests
+  by direct message, and only when discovery is enabled:
+  - `pr` lists up to 5 pending incoming requests as `<reqid8> <peer8>`.
+  - `pa <prefix>` accepts and `pd <prefix>` denies a pending incoming request.
+    The prefix must be at least 8 hex characters and match exactly one request.
+  - `pi <prefix>` starts an outgoing request to a pinned peer whose key matches
+    the prefix uniquely.
+  The peer learns the decision on its next `Q` poll. Acceptance records the
+  decision only and never activates sync.
+- Outgoing requests are created by `pi` or the store API. Each attempt counts,
+  including radio failures and unresolved contacts. An outgoing request is
+  retried hourly, up to 12 unanswered sends, and expires after 7 days. After a
+  `P` reply, the BBS polls every 6 hours until a decision or expiry, with no
+  send limit beyond expiry.
 - `A` or `D` is a final decision recorded only from the remote report. Later
   messages never change a decided request.
 - Incoming pending requests are limited to 100 overall and 3 per peer.
   Expired requests are closed. Accepted and denied history is pruned after 30 days.
-- Not implemented: administrator approval, a user interface, discovery-driven
-  candidate selection, deterministic resolution of simultaneous requests, and
-  authenticated key exchange.
+- Not implemented: channel-driven candidate discovery, deterministic resolution
+  of simultaneous requests, and authenticated key exchange.
 
 Retries and duplicates must not create additional requests or reverse an
 existing decision. Denials do not change existing trusted sync peers.
 
 ## Integration and safety
 
-- Channel setup is off by default; discovery announcements, requests, and
-  automatic acceptance are not implemented. Future approval must be performed
-  locally by an authenticated administrator.
+- Channel setup is off by default; discovery announcements and automatic
+  acceptance are not implemented. Approval is performed only by a
+  configured administrator key over direct message.
 - Proposed request safeguards are a per-candidate cooldown, global send and
   receive limits, bounded pending storage, and explicit log messages when a
   limit is reached. Their numeric values remain to be tested and selected.

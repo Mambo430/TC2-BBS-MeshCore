@@ -136,6 +136,8 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
         if not 0 <= announcement_channel <= 255:
             raise ValueError("[announcements] channel must be between 0 and 255")
     discovery_enabled = config.getboolean('discovery', 'enabled', fallback=False)
+    admin_keys = read_keys('discovery', 'admin_keys')
+    pairing_peers = read_keys('discovery', 'pairing_peers')
 
     return {
         'config': config,
@@ -146,4 +148,6 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
         'allowed_nodes': allowed_nodes,
         'announcement_channel': announcement_channel,
         'discovery_enabled': discovery_enabled,
+        'admin_keys': admin_keys,
+        'pairing_peers': pairing_peers,
     }

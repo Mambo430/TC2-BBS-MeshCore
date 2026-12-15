@@ -9,10 +9,11 @@ from meshcore.events import Event
 
 from discovery_protocol import PairingStatus, pairing_request_frame
 from meshcore_transport import MeshCoreTransport
+from pairing_admin import admin_command_reply
 from pairing_store import (
     HISTORY_SECONDS, MAX_PENDING_INCOMING_PER_PEER, MAX_UNANSWERED_SENDS, PairingError,
-    POLL_SECONDS, REQUEST_EXPIRY_SECONDS, create_outgoing_request, initialize_pairing,
-    next_outgoing_request, receive_request, receive_status, record_outgoing_send,
+    POLL_SECONDS, REQUEST_EXPIRY_SECONDS, create_outgoing_request, decide_incoming_request,
+    initialize_pairing, next_outgoing_request, receive_request, receive_status, record_outgoing_send,
 )
 
 
@@ -108,6 +109,46 @@ class PairingStoreTests(unittest.TestCase):
             second.close()
 
 
+    def test_administrator_decision_is_reported_on_next_poll(self):
+        receive_request(self.conn, PEER, REQUEST)
+        self.assertTrue(decide_incoming_request(self.conn, REQUEST, accept=True))
+        self.assertEqual(receive_request(self.conn, PEER, REQUEST), PairingStatus.ACCEPTED)
+        self.assertFalse(decide_incoming_request(self.conn, REQUEST, accept=False))
+        self.assertEqual(self.state(REQUEST), "accepted")
+
+
+class PairingAdminTests(unittest.TestCase):
+    def setUp(self):
+        self.conn = sqlite3.connect(":memory:")
+        initialize_pairing(self.conn)
+
+    def tearDown(self):
+        self.conn.close()
+
+    def test_commands_resolve_unique_request_ids_and_pinned_keys(self):
+        receive_request(self.conn, PEER, REQUEST)
+        self.assertIn(REQUEST[:8], admin_command_reply(self.conn, "pr", [PEER]))
+        self.assertIn("Usage", admin_command_reply(self.conn, "pa 1111", [PEER]))
+        self.assertIn("accepted", admin_command_reply(self.conn, f"pa {REQUEST[:8]}", [PEER]))
+        self.assertEqual(admin_command_reply(self.conn, "pr", [PEER]), "No pending pairing requests")
+        self.assertIsNone(admin_command_reply(self.conn, "hello", [PEER]))
+
+    def test_deny_and_initiate_only_target_pinned_peers(self):
+        receive_request(self.conn, PEER, REQUEST)
+        self.assertIn("denied", admin_command_reply(self.conn, f"pd {REQUEST[:8]}", [PEER]))
+        self.assertEqual(self.state(REQUEST), "denied")
+        self.assertIn("queued", admin_command_reply(self.conn, f"pi {PEER[:8]}", [PEER]))
+        self.assertIn("No unique pinned peer", admin_command_reply(self.conn, f"pi {OTHER[:8]}", [PEER]))
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM pairing_requests WHERE direction='outgoing' AND peer=?", (PEER,)
+        ).fetchone()[0], 1)
+
+    def state(self, request_id):
+        return self.conn.execute(
+            "SELECT state FROM pairing_requests WHERE request_id=?", (request_id,)
+        ).fetchone()[0]
+
+
 class PairingTransportTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.conn = sqlite3.connect(":memory:")
@@ -122,7 +163,7 @@ class PairingTransportTests(unittest.IsolatedAsyncioTestCase):
         self.conn.close()
 
     async def test_incoming_request_is_stored_and_answered_pending(self):
-        transport = MeshCoreTransport("/dev/fake", discovery_enabled=True)
+        transport = MeshCoreTransport("/dev/fake", discovery_enabled=True, pairing_peers=[PEER])
         await transport.receive_pairing(self.radio, {"public_key": PEER}, PEER, pairing_request_frame(REQUEST))
         self.assertEqual(self.conn.execute("SELECT state FROM pairing_requests").fetchone()[0], "pending")
         sent = self.radio.commands.send_msg_with_retry.call_args.args[1]

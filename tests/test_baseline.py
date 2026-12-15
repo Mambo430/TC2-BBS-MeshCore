@@ -111,7 +111,8 @@ class ConfigurationTests(unittest.TestCase):
                 patch("server.configure_peers"),
             ):
                 server.main()
-            factory.assert_called_once_with("/dev/ttyUSB0", [], None, {}, discovery_enabled=False)
+            factory.assert_called_once_with("/dev/ttyUSB0", [], None, {}, discovery_enabled=False,
+                                            admin_keys=[], pairing_peers=[])
             transport.run.assert_awaited_once()
 
     def test_discovery_channel_setup_is_opt_in(self):
@@ -138,7 +139,8 @@ class ConfigurationTests(unittest.TestCase):
                 patch("server.configure_peers"),
             ):
                 server.main()
-            factory.assert_called_once_with("/dev/ttyUSB0", [], None, {}, discovery_enabled=True)
+            factory.assert_called_once_with("/dev/ttyUSB0", [], None, {}, discovery_enabled=True,
+                                            admin_keys=[], pairing_peers=[])
 
     def test_announcement_channel_is_optional_and_validated(self):
         with tempfile.TemporaryDirectory() as directory:

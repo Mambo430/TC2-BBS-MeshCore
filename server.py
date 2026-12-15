@@ -74,6 +74,8 @@ def main():
             system_config['port'], system_config['allowed_nodes'],
             system_config['announcement_channel'], system_config['sync_peers'],
             discovery_enabled=system_config['discovery_enabled'],
+            admin_keys=system_config['admin_keys'],
+            pairing_peers=system_config['pairing_peers'],
         )))
     except (KeyboardInterrupt, asyncio.CancelledError):
         logging.info("Shutting down the server...")

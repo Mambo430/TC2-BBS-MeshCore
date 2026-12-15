@@ -14,6 +14,7 @@ from discovery_protocol import (
     PairingResponse, pairing_request_frame, pairing_response_frame, parse_pairing_frame,
 )
 from message_processing import process_message
+from pairing_admin import admin_command_reply
 from pairing_store import (
     PairingError, next_outgoing_request, receive_request, receive_status, record_outgoing_send,
 )
@@ -123,12 +124,15 @@ async def ensure_discovery_channel(radio):
 
 
 class MeshCoreTransport:
-    def __init__(self, port, allowed_nodes=(), announcement_channel=None, sync_peers=None, discovery_enabled=False):
+    def __init__(self, port, allowed_nodes=(), announcement_channel=None, sync_peers=None, discovery_enabled=False,
+                 admin_keys=(), pairing_peers=()):
         self.port = port
         self.allowed_nodes = allowed_nodes
         self.announcement_channel = announcement_channel
         self.sync_peers = sync_peers or {}
         self.discovery_enabled = discovery_enabled
+        self.admin_keys = frozenset(admin_keys)
+        self.pairing_peers = tuple(pairing_peers)
         self.discovery_channel = None
         self.local_public_key = None
         self.sent_second = None
@@ -306,6 +310,9 @@ class MeshCoreTransport:
         if not self.discovery_enabled:
             logger.info("Ignoring pairing frame: discovery is disabled")
             return
+        if sender_id not in self.pairing_peers:
+            logger.info("Ignoring pairing frame from a peer that is not pinned: %s", sender_id[:12])
+            return
         conn = get_db_connection()
         try:
             frame = parse_pairing_frame(text)
@@ -381,6 +388,14 @@ class MeshCoreTransport:
         if self.received_before(sender_id, payload):
             logger.info("Ignoring repeated direct message from %s", sender_id[:12])
             return contacts
+        if self.discovery_enabled and sender_id in self.admin_keys:
+            reply = admin_command_reply(get_db_connection(), text, self.pairing_peers)
+            if reply is not None:
+                timestamp = await self.message_timestamp(sender_id, reply)
+                result = await radio.commands.send_msg_with_retry(matches[0], reply, timestamp=timestamp)
+                if result is None or result.type != EventType.MSG_SENT:
+                    logger.warning("Administrator reply was not acknowledged by the companion")
+                return contacts
         interface = BBSInterface(contacts, self.allowed_nodes, self.announcement_channel)
         state = get_user_state(sender_id)
         if text.strip().lower() == "ping" and (not state or state['command'] in ('MAIN_MENU', 'MENU')):

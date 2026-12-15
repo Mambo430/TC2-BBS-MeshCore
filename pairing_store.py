@@ -143,6 +143,35 @@ def record_outgoing_send(conn, request_id, now=None):
         )
 
 
+def list_pending_incoming(conn, now=None):
+    """Return (request_id, peer) for incoming requests awaiting an administrator."""
+    now = time.time() if now is None else now
+    _expire_committed(conn, now)
+    return conn.execute(
+        "SELECT request_id, peer FROM pairing_requests "
+        "WHERE direction='incoming' AND state='pending' ORDER BY created_at"
+    ).fetchall()
+
+
+def decide_incoming_request(conn, request_id, accept, now=None):
+    """Accept or deny a pending incoming request. Returns False if it is not pending.
+
+    The peer learns the decision on its next poll. Acceptance does not add the
+    peer to sync, so sync still requires explicit configuration.
+    """
+    _validate_request_id(request_id)
+    now = time.time() if now is None else now
+    _expire_committed(conn, now)
+    state = "accepted" if accept else "denied"
+    with conn:
+        cursor = conn.execute(
+            "UPDATE pairing_requests SET state=?, responded_at=?, closed_at=?, next_action_at=0 "
+            "WHERE request_id=? AND direction='incoming' AND state='pending'",
+            (state, now, now, request_id),
+        )
+    return cursor.rowcount == 1
+
+
 def receive_request(conn, peer, request_id, now=None):
     """Record an incoming request and return the status to report to the peer.
 
