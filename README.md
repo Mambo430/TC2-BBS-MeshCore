@@ -146,8 +146,13 @@ companion slot if needed. Pairing is manual and limited to pinned peers:
   `pv <key prefix>` revokes a handshake-paired peer's sync secret and stops sync
   with it. IDs and key prefixes must match exactly one entry (at least 8 hex
   characters). Manually configured peers are not affected by `pv`. Open requests
-  for that peer are closed, so re-pairing needs a new approved request.
-- A decision is delivered to the peer on its next poll, which runs every 6 hours.
+  for that peer are expired whether or not a secret exists, so re-pairing needs a
+  new approved request.
+- `[discovery] retry_seconds` (default 3600) and `poll_seconds` (default 21600)
+  set how often an outgoing request is resent and how often a decision is polled.
+  Both must be at least 60. The defaults suit a live mesh; lower values are only
+  for testing.
+- A decision reaches the peer on its next poll, so it can take up to `poll_seconds`.
   Acceptance is the remote peer's report and never activates sync.
 
 If a handshake ends with one side paired and the other not (this happens when the
@@ -158,10 +163,11 @@ final acknowledgement is lost), recover from the side that is paired:
 2. Run `pi <responder key prefix>` on the same BBS to queue a new request.
 3. On the other BBS, run `pr`, then `pa <id>` to approve the new request.
 
-The other BBS may still hold its earlier accepted request. It cannot be closed by
-`pv` while it has no secret, and it is not listed by `pr`. It is harmless: it only
-authorizes the old request ID, which the paired side has already recorded as
-complete, so no handshake will reuse it.
+Known limitation: the protocol has no cancel frame. If a request reaches the other
+BBS after its requester closed it, that BBS may still auto-accept it (when listed in
+`auto_accept_keys`) or show it in `pr` as pending. Deny stale requests with `pd`
+when they appear. This is tracked as a protocol gap in
+[discovery protocol draft](docs/discovery-protocol.md).
 
 Discovery is off by default and does **not** send announcements. Hashtag channel
 keys are public; the channel does not authenticate peers. Setup failures are

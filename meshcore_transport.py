@@ -19,8 +19,8 @@ from message_processing import process_message
 from pairing_admin import admin_command_reply
 from pairing_handshake import PREFIX as HANDSHAKE_PREFIX
 from pairing_store import (
-    PairingError, decide_incoming_request, next_outgoing_request, receive_request, receive_status,
-    record_outgoing_send,
+    POLL_SECONDS, RETRY_SECONDS, PairingError, decide_incoming_request, next_outgoing_request, receive_request,
+    receive_status, record_outgoing_send,
 )
 from sync_protocol import PREFIX, AckFrame, ProtocolError, ack_frame, data_frames, parse_frame
 from sync_store import (
@@ -131,7 +131,8 @@ async def ensure_discovery_channel(radio):
 
 class MeshCoreTransport:
     def __init__(self, port, allowed_nodes=(), announcement_channel=None, sync_peers=None, discovery_enabled=False,
-                 admin_keys=(), pairing_peers=(), auto_accept_keys=()):
+                 admin_keys=(), pairing_peers=(), auto_accept_keys=(), retry_seconds=RETRY_SECONDS,
+                 poll_seconds=POLL_SECONDS):
         self.port = port
         self.allowed_nodes = allowed_nodes
         self.announcement_channel = announcement_channel
@@ -140,6 +141,8 @@ class MeshCoreTransport:
         self.admin_keys = frozenset(admin_keys)
         self.pairing_peers = tuple(pairing_peers)
         self.auto_accept_keys = frozenset(auto_accept_keys)
+        self.retry_seconds = retry_seconds
+        self.poll_seconds = poll_seconds
         self.discovery_channel = None
         self.local_public_key = None
         self.handshakes = None
@@ -324,7 +327,7 @@ class MeshCoreTransport:
             if result is None or result.type != EventType.MSG_SENT:
                 logger.warning("Pairing request was not acknowledged by the companion")
         # Every attempt is counted so that an unreachable peer expires instead of retrying forever.
-        record_outgoing_send(conn, request_id)
+        record_outgoing_send(conn, request_id, retry_seconds=self.retry_seconds, poll_seconds=self.poll_seconds)
         return contacts
 
     async def receive_pairing(self, radio, contact, sender_id, text):
@@ -349,7 +352,7 @@ class MeshCoreTransport:
                 if result is None or result.type != EventType.MSG_SENT:
                     logger.warning("Pairing response was not acknowledged by the companion")
             elif isinstance(frame, PairingResponse):
-                if not receive_status(conn, sender_id, frame.request_id, frame.status):
+                if not receive_status(conn, sender_id, frame.request_id, frame.status, poll_seconds=self.poll_seconds):
                     logger.info("Ignoring pairing status for an unknown or closed request")
         except (DiscoveryProtocolError, PairingError, sqlite3.Error) as error:
             logger.warning("Rejected pairing frame: %s", error)

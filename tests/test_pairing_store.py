@@ -59,6 +59,15 @@ class PairingStoreTests(unittest.TestCase):
         self.assertEqual(self.state(REQUEST), "expired")
         self.assertIsNone(next_outgoing_request(self.conn, now=10**9))
 
+    def test_configured_intervals_replace_defaults(self):
+        create_outgoing_request(self.conn, PEER, REQUEST, now=0)
+        record_outgoing_send(self.conn, REQUEST, now=0, retry_seconds=60)
+        self.assertEqual(next_outgoing_request(self.conn, now=59), None)
+        self.assertEqual(next_outgoing_request(self.conn, now=60), (PEER, REQUEST, False))
+        receive_status(self.conn, PEER, REQUEST, PairingStatus.PENDING, now=60, poll_seconds=30)
+        self.assertEqual(next_outgoing_request(self.conn, now=89), None)
+        self.assertEqual(next_outgoing_request(self.conn, now=90), (PEER, REQUEST, True))
+
     def test_pending_response_polls_without_send_limit_and_decision_is_final(self):
         create_outgoing_request(self.conn, PEER, REQUEST, now=0)
         self.assertTrue(receive_status(self.conn, PEER, REQUEST, PairingStatus.PENDING, now=10))

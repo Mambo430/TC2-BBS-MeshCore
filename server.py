@@ -80,6 +80,8 @@ def main():
             admin_keys=system_config['admin_keys'],
             pairing_peers=system_config['pairing_peers'],
             auto_accept_keys=system_config['auto_accept_keys'],
+            retry_seconds=system_config['retry_seconds'],
+            poll_seconds=system_config['poll_seconds'],
         )))
     except (KeyboardInterrupt, asyncio.CancelledError):
         logging.info("Shutting down the server...")

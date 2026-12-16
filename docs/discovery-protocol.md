@@ -91,16 +91,21 @@ survive restarts. Current behavior:
     The prefix must be at least 8 hex characters and match exactly one request.
   - `pi <prefix>` starts an outgoing request to a pinned peer whose key matches
     the prefix uniquely.
-  - `pv <prefix>` revokes a handshake-paired peer's sync secret and removes it
-    from sync. Manually configured peers are not affected. Re-pairing needs a new
+  - `pv <prefix>` revokes a handshake-paired peer's sync secret, removes it
+    from sync, and expires any open requests for that peer (with or without a
+    secret). Manually configured peers are not affected. Re-pairing needs a new
     request approved by an administrator.
   The peer learns the decision on its next `Q` poll. Acceptance records the
   decision only and never activates sync.
+- Limitation: there is no cancel frame. A request delivered after its requester
+  expired it can still be auto-accepted or shown as pending. Live testing saw this
+  with `auto_accept_keys`. Possible fixes are a sender-timestamp window or a cancel
+  frame; neither is implemented.
 - Outgoing requests are created by `pi` or the store API. Each attempt counts,
   including radio failures and unresolved contacts. An outgoing request is
-  retried hourly, up to 12 unanswered sends, and expires after 7 days. After a
-  `P` reply, the BBS polls every 6 hours until a decision or expiry, with no
-  send limit beyond expiry.
+  retried every `retry_seconds` (default hourly), up to 12 unanswered sends, and
+  expires after 7 days. After a `P` reply, the BBS polls every `poll_seconds`
+  (default 6 hours) until a decision or expiry, with no send limit beyond expiry.
 - `A` or `D` is a final decision recorded only from the remote report. Later
   messages never change a decided request.
 - Incoming pending requests are limited to 100 overall and 3 per peer.

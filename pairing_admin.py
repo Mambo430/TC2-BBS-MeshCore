@@ -82,9 +82,10 @@ def _initiate(conn, prefix, pinned_peers):
 
 
 def _revoke(conn, prefix):
-    matches = [peer for peer in load_handshake_secrets(conn) if peer.startswith(prefix)]
+    peers = set(load_handshake_secrets(conn)) | {row[3] for row in list_open_requests(conn)}
+    matches = [peer for peer in peers if peer.startswith(prefix)]
     if len(matches) != 1:
-        return "No unique handshake-paired peer matches that key prefix"
+        return "No unique paired or pending peer matches that key prefix"
     revoke_handshake_peer(conn, matches[0])
     close_open_requests_for_peer(conn, matches[0])
-    return f"Sync revoked for {matches[0][:12]}"
+    return f"Sync revoked and open requests closed for {matches[0][:12]}"

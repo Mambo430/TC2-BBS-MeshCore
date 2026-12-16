@@ -4,6 +4,7 @@ import argparse
 from pathlib import Path
 
 from identities import normalize_public_key
+from pairing_store import POLL_SECONDS, RETRY_SECONDS
 
 
 def init_cli_parser() -> argparse.Namespace:
@@ -144,6 +145,11 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
     auto_accept_keys = read_keys('discovery', 'auto_accept_keys')
     if not set(auto_accept_keys) <= set(pairing_peers):
         raise ValueError("[discovery] auto_accept_keys must also be listed in pairing_peers")
+    retry_seconds = config.getint('discovery', 'retry_seconds', fallback=RETRY_SECONDS)
+    poll_seconds = config.getint('discovery', 'poll_seconds', fallback=POLL_SECONDS)
+    for option, value in (('retry_seconds', retry_seconds), ('poll_seconds', poll_seconds)):
+        if value < 60:
+            raise ValueError(f"[discovery] {option} must be at least 60 seconds")
 
     return {
         'config': config,
@@ -158,4 +164,6 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
         'admin_keys': admin_keys,
         'pairing_peers': pairing_peers,
         'auto_accept_keys': auto_accept_keys,
+        'retry_seconds': retry_seconds,
+        'poll_seconds': poll_seconds,
     }

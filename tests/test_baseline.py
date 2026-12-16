@@ -112,7 +112,8 @@ class ConfigurationTests(unittest.TestCase):
             ):
                 server.main()
             factory.assert_called_once_with("/dev/ttyUSB0", [], None, {}, discovery_enabled=False,
-                                            admin_keys=[], pairing_peers=[], auto_accept_keys=[])
+                                            admin_keys=[], pairing_peers=[], auto_accept_keys=[],
+                                            retry_seconds=3600, poll_seconds=21600)
             transport.run.assert_awaited_once()
 
     def test_discovery_channel_setup_is_opt_in(self):
@@ -140,7 +141,8 @@ class ConfigurationTests(unittest.TestCase):
             ):
                 server.main()
             factory.assert_called_once_with("/dev/ttyUSB0", [], None, {}, discovery_enabled=True,
-                                            admin_keys=[], pairing_peers=[], auto_accept_keys=[])
+                                            admin_keys=[], pairing_peers=[], auto_accept_keys=[],
+                                            retry_seconds=3600, poll_seconds=21600)
 
     def test_auto_accept_keys_must_be_pinned_pairing_peers(self):
         with tempfile.TemporaryDirectory() as directory:

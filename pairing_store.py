@@ -126,7 +126,7 @@ def next_outgoing_request(conn, now=None):
     return None if row is None else (row[0], row[1], bool(row[2]))
 
 
-def record_outgoing_send(conn, request_id, now=None):
+def record_outgoing_send(conn, request_id, now=None, retry_seconds=RETRY_SECONDS, poll_seconds=POLL_SECONDS):
     """Count one transmission attempt, whether or not the companion acknowledged it."""
     now = time.time() if now is None else now
     with conn:
@@ -145,7 +145,7 @@ def record_outgoing_send(conn, request_id, now=None):
                 (now, sends, request_id),
             )
             return
-        next_action = now + (POLL_SECONDS if responded else RETRY_SECONDS)
+        next_action = now + (poll_seconds if responded else retry_seconds)
         conn.execute(
             "UPDATE pairing_requests SET sends=?, next_action_at=? WHERE request_id=?",
             (sends, next_action, request_id),
@@ -227,7 +227,7 @@ def receive_request(conn, peer, request_id, now=None):
     return PairingStatus.PENDING
 
 
-def receive_status(conn, peer, request_id, status, now=None):
+def receive_status(conn, peer, request_id, status, now=None, poll_seconds=POLL_SECONDS):
     """Apply a remote status to a pending outgoing request.
 
     Returns False when the request is unknown or already closed. The result is
@@ -251,7 +251,7 @@ def receive_status(conn, peer, request_id, status, now=None):
         if status is PairingStatus.PENDING:
             conn.execute(
                 "UPDATE pairing_requests SET responded_at=?, next_action_at=? WHERE request_id=?",
-                (now, now + POLL_SECONDS, request_id),
+                (now, now + poll_seconds, request_id),
             )
             return True
         state = "accepted" if status is PairingStatus.ACCEPTED else "denied"
@@ -287,7 +287,11 @@ def accepted_incoming_handshake_open(conn, peer, request_id):
 
 
 def close_open_requests_for_peer(conn, peer, now=None):
-    """Close every open request for a peer so a later handshake needs a new approval."""
+    """Close every open request for a peer so a later handshake needs a new approval.
+
+    Pending requests stop being polled, and accepted requests that have not
+    produced a handshake outcome are marked failed so they never start.
+    """
     peer = normalize_public_key(peer)
     now = time.time() if now is None else now
     with conn:
@@ -296,6 +300,11 @@ def close_open_requests_for_peer(conn, peer, now=None):
             "SELECT r.request_id, r.peer, 'failed', ? FROM pairing_requests r "
             "WHERE r.peer=? AND r.state IN ('pending', 'accepted') "
             "AND NOT EXISTS (SELECT 1 FROM pairing_handshake_outcomes o WHERE o.request_id=r.request_id)",
+            (now, peer),
+        )
+        conn.execute(
+            "UPDATE pairing_requests SET state='expired', closed_at=?, next_action_at=0 "
+            "WHERE peer=? AND state IN ('pending', 'accepted')",
             (now, peer),
         )
 
