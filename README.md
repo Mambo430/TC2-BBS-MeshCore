@@ -133,6 +133,10 @@ companion slot if needed. Pairing is manual and limited to pinned peers:
 
 - `pairing_peers` lists the only public keys that may pair with this BBS. Requests
   from other peers are ignored.
+- `auto_accept_keys` (optional, empty by default) lists pinned keys whose new
+  pairing requests are accepted without an administrator's reply, including
+  re-pairing after a revocation. It must be a subset of `pairing_peers`. Every
+  other request still waits for `pa` or `pd`.
 - `admin_keys` lists administrators who may send these DMs to the BBS:
   `pr` lists pending incoming requests, `ps` shows open requests and sync peers
   (`sync handshake` or `sync manual`), `pa <id>` or `pd <id>` accepts or denies

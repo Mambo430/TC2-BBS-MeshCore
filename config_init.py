@@ -141,6 +141,9 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
             raise ValueError("[announcements] channel must be between 0 and 255")
     admin_keys = read_keys('discovery', 'admin_keys')
     pairing_peers = read_keys('discovery', 'pairing_peers')
+    auto_accept_keys = read_keys('discovery', 'auto_accept_keys')
+    if not set(auto_accept_keys) <= set(pairing_peers):
+        raise ValueError("[discovery] auto_accept_keys must also be listed in pairing_peers")
 
     return {
         'config': config,
@@ -154,4 +157,5 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
         'discovery_enabled': discovery_enabled,
         'admin_keys': admin_keys,
         'pairing_peers': pairing_peers,
+        'auto_accept_keys': auto_accept_keys,
     }

@@ -393,6 +393,17 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await transport.receive_pairing(radio, contact(BOB, "Bob"), BOB, pairing_request_frame(request))
         self.assertEqual(radio.sent[-1], (BOB, f"~BH1|S|{request}|A"))
 
+    async def test_listed_key_is_auto_accepted_and_other_pinned_keys_still_need_approval(self):
+        radio = FakeRadio({ALICE: contact(ALICE, "Alice"), BOB: contact(BOB, "Bob")})
+        transport = MeshCoreTransport("/dev/fake", discovery_enabled=True, admin_keys=[ALICE],
+                                      pairing_peers=[BOB, ALICE], auto_accept_keys=[BOB])
+        await transport.receive_pairing(radio, contact(BOB, "Bob"), BOB, pairing_request_frame("4" * 32))
+        self.assertEqual(radio.sent[-1], (BOB, f"~BH1|S|{'4' * 32}|A"))
+        await transport.receive_pairing(radio, contact(ALICE, "Alice"), ALICE, pairing_request_frame("5" * 32))
+        self.assertEqual(radio.sent[-1], (ALICE, f"~BH1|S|{'5' * 32}|P"))
+        states = dict(self.connection.execute("SELECT request_id, state FROM pairing_requests").fetchall())
+        self.assertEqual(states, {"4" * 32: "accepted", "5" * 32: "pending"})
+
     async def test_unpinned_peers_cannot_pair_and_only_pinned_keys_can_be_initiated(self):
         radio = FakeRadio({ALICE: contact(ALICE, "Alice"), BOB: contact(BOB, "Bob")})
         transport = MeshCoreTransport("/dev/fake", discovery_enabled=True,

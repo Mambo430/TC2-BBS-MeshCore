@@ -81,7 +81,9 @@ survive restarts. Current behavior:
   `Q` from a sender whose full key is not in `[discovery] pairing_peers` is
   ignored; this pinned-key rule is the operator's candidate list.
 - Administrators (full 64-hex keys in `[discovery] admin_keys`) manage requests
-  by direct message, and only when discovery is enabled:
+  by direct message, and only when discovery is enabled. Keys in the optional
+  `[discovery] auto_accept_keys` (a subset of `pairing_peers`) are accepted
+  automatically when they send a new request. All other requests need `pa` or `pd`:
   - `pr` lists up to 5 pending incoming requests as `<reqid8> <peer8>`.
   - `ps` lists up to 5 open requests as `<in|out> <state> <reqid8> <peer8>` and
     sync peers as `sync <handshake|manual> <peer8>`.

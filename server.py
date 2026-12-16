@@ -79,6 +79,7 @@ def main():
             discovery_enabled=system_config['discovery_enabled'],
             admin_keys=system_config['admin_keys'],
             pairing_peers=system_config['pairing_peers'],
+            auto_accept_keys=system_config['auto_accept_keys'],
         )))
     except (KeyboardInterrupt, asyncio.CancelledError):
         logging.info("Shutting down the server...")

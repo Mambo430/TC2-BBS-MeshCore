@@ -12,14 +12,15 @@ from handshake_driver import HandshakeDriver
 from identities import matching_contacts, normalize_contact_prefix, normalize_public_key
 from db_operations import get_db_connection
 from discovery_protocol import (
-    DISCOVERY_CHANNEL, PAIRING_PREFIX, DiscoveryProtocolError, PairingRequest,
+    DISCOVERY_CHANNEL, PAIRING_PREFIX, DiscoveryProtocolError, PairingRequest, PairingStatus,
     PairingResponse, pairing_request_frame, pairing_response_frame, parse_pairing_frame,
 )
 from message_processing import process_message
 from pairing_admin import admin_command_reply
 from pairing_handshake import PREFIX as HANDSHAKE_PREFIX
 from pairing_store import (
-    PairingError, next_outgoing_request, receive_request, receive_status, record_outgoing_send,
+    PairingError, decide_incoming_request, next_outgoing_request, receive_request, receive_status,
+    record_outgoing_send,
 )
 from sync_protocol import PREFIX, AckFrame, ProtocolError, ack_frame, data_frames, parse_frame
 from sync_store import (
@@ -130,7 +131,7 @@ async def ensure_discovery_channel(radio):
 
 class MeshCoreTransport:
     def __init__(self, port, allowed_nodes=(), announcement_channel=None, sync_peers=None, discovery_enabled=False,
-                 admin_keys=(), pairing_peers=()):
+                 admin_keys=(), pairing_peers=(), auto_accept_keys=()):
         self.port = port
         self.allowed_nodes = allowed_nodes
         self.announcement_channel = announcement_channel
@@ -138,6 +139,7 @@ class MeshCoreTransport:
         self.discovery_enabled = discovery_enabled
         self.admin_keys = frozenset(admin_keys)
         self.pairing_peers = tuple(pairing_peers)
+        self.auto_accept_keys = frozenset(auto_accept_keys)
         self.discovery_channel = None
         self.local_public_key = None
         self.handshakes = None
@@ -337,6 +339,10 @@ class MeshCoreTransport:
             frame = parse_pairing_frame(text)
             if isinstance(frame, PairingRequest):
                 status = receive_request(conn, sender_id, frame.request_id)
+                if (status == PairingStatus.PENDING and sender_id in self.auto_accept_keys
+                        and decide_incoming_request(conn, frame.request_id, accept=True)):
+                    logger.info("Auto-accepted pairing request from a listed key: %s", sender_id[:12])
+                    status = PairingStatus.ACCEPTED
                 reply = pairing_response_frame(frame.request_id, status)
                 timestamp = await self.message_timestamp(sender_id, reply)
                 result = await radio.commands.send_msg_with_retry(contact, reply, timestamp=timestamp)
