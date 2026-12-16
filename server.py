@@ -69,7 +69,7 @@ def main():
     except (OSError, sqlite3.Error) as error:
         logging.error("Unable to initialize BBS database: %s", error)
         return 1
-    logging.info("BBS enabled; synchronization %s; JS8Call unavailable",
+    logging.info("BBS enabled; synchronization %s",
                  "enabled" if system_config['sync_enabled'] else "disabled")
 
     try:

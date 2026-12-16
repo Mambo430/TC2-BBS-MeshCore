@@ -41,8 +41,7 @@ below. The companion provides a
 six-byte sender prefix; resolving it against contacts is not by itself
 cryptographic proof of identity.
 
-Synchronization is optional and disabled by default; JS8Call is not yet
-available. Mail and bulletin records are saved in `bulletins.db` in the
+Synchronization is optional and disabled by default. Mail and bulletin records are saved in `bulletins.db` in the
 working directory. Existing mail identities are not automatically converted.
 Back up the database before use.
 
@@ -330,7 +329,7 @@ the command-line options without requiring a configuration file.
 | Companion hardware and firmware | Two Heltec V3 companions running v1.19.0-a292187 (build 03-Dec-2026), tested 15-Dec-2026; other combinations are unverified. |
 | Linux systemd | Installed unit ran as a dedicated account with the README paths, connected to a companion, and answered a multi-part bulletin read. Restart after a crash and boot-time start were not tested. |
 | Two-server synchronization | Bulletin and mail exchange, deletion, and offline-service restart tested with the above companions; fault and multi-peer cases remain unverified on hardware. |
-| TCP, BLE, JS8Call | Not supported by the BBS service. |
+| TCP, BLE | Not supported by the BBS service. |
 
 GitHub Actions runs the offline tests on Python 3.11 and in the built image.
 CI cannot validate firmware, serial permissions, radio delivery, or airtime.
@@ -374,6 +373,5 @@ traffic rates permitted in your region.
 
 ## Credits and license
 
-TC²-BBS was created by TheCommsChannel and modified by Mambo430. JS8Call
-integration draws on the [JS8Call example API script](https://bitbucket.org/widefido/js8call/src/js8call/tcp.py).
+TC²-BBS was created by TheCommsChannel and modified by Mambo430.
 This project is distributed under the [GNU GPL v3](LICENSE).

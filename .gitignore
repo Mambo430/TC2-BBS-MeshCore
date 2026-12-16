@@ -1,7 +1,5 @@
 __pycache__/
-bulletins.db
-js8call.db
-venv/
+.gitignore
 .venv
 .idea
 config.ini

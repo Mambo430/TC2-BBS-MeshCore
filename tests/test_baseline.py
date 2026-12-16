@@ -11,10 +11,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import command_handlers
 import db_operations
-import js8call_integration
 import server
 from config_init import initialize_config
-from js8call_integration import JS8CallClient
 from message_processing import process_message, utilities_menu_handlers
 from utils import user_states
 
@@ -32,7 +30,6 @@ def write_config(directory, menu="Q, B, U, X"):
         f"main_menu_items = {menu}\n"
         "bbs_menu_items = M, B, X\n"
         "utilities_menu_items = F, X\n"
-        "[js8call]\nhost = example.test\nport = 2442\n"
     )
     return path
 
@@ -62,13 +59,11 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "main_menu_items"):
                 initialize_config(str(path))
 
-    def test_custom_config_is_used_for_menus_and_js8call(self):
+    def test_custom_config_is_used_for_menus(self):
         with tempfile.TemporaryDirectory() as directory:
             path = write_config(directory, menu="Q, X")
             config = initialize_config(str(path))["config"]
             command_handlers.configure_menus(config)
-            client = JS8CallClient(None, config)
-            self.assertEqual(client.server, ("example.test", 2442))
             self.assertEqual(
                 command_handlers.build_menu(command_handlers.main_menu_items, "Main"),
                 "Main\n[Q]uick Commands\nE[X]IT\n",
@@ -183,29 +178,6 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "secret"):
                 initialize_config(str(path))
 
-    def test_js8call_menus_use_configured_database(self):
-        with tempfile.TemporaryDirectory() as directory:
-            config = initialize_config(str(write_config(directory)))["config"]
-            config["js8call"]["db_file"] = str(Path(directory) / "custom.db")
-            client = JS8CallClient(None, config)
-            client.db_conn.execute(
-                "INSERT INTO messages (sender, receiver, message) VALUES (?, ?, ?)",
-                ("A", "B", "hello"),
-            )
-            client.db_conn.commit()
-            with patch("js8call_integration.send_message") as send:
-                js8call_integration.handle_station_messages_command(ALICE, None)
-            self.assertIn("hello", send.call_args_list[0].args[0])
-            client.db_conn.close()
-
-    def test_js8call_menu_without_configuration_reports_unavailable(self):
-        config = configparser.ConfigParser()
-        JS8CallClient(None, config)
-        with patch("js8call_integration.send_message") as send:
-            js8call_integration.handle_station_messages_command(ALICE, None)
-        send.assert_called_once_with("JS8Call is not configured.", ALICE, None)
-
-
 class FakeInterface:
     bbs_nodes = []
     allowed_nodes = []
@@ -283,20 +255,6 @@ class DatabaseBaselineTests(unittest.TestCase):
                 local.connection.close()
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual(os.umask(0o022), 0o022)
-
-    def test_js8call_urgent_message_is_stored_without_channel_announcement(self):
-        with tempfile.TemporaryDirectory() as directory:
-            config = initialize_config(str(write_config(directory)))["config"]
-            config["js8call"]["db_file"] = str(Path(directory) / "js8call.db")
-            config["js8call"]["js8urgent"] = "@URGENT"
-            client = JS8CallClient(None, config)
-            with self.assertLogs("js8call", level="WARNING") as logs:
-                client.process({"type": "RX.DIRECTED", "value": "A @URGENT help"})
-            self.assertEqual(client.db_conn.execute(
-                "SELECT sender, groupname, message FROM urgent"
-            ).fetchone(), ("A", "@URGENT", "help"))
-            self.assertIn("announcements are not available", "\n".join(logs.output))
-            client.db_conn.close()
 
 
 if __name__ == "__main__":
