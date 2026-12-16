@@ -6,6 +6,13 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     devices:
       - "${SERIAL_PORT:-/dev/ttyUSB0}:/dev/ttyUSB0"
     group_add:

@@ -21,6 +21,8 @@ bulletins, a channel directory, fortunes, and these quick commands:
 Replies are split into at most 120 UTF-8 bytes per message and sent in order
 with acknowledgment-aware retries. If delivery fails, remaining parts of that
 response are not sent; the failure is logged. This limit is conservative.
+The companion tested here sends at most 150 characters per DM, including the
+command text, so keep submitted bulletin bodies short.
 
 Known limitations of reply delivery:
 
@@ -227,6 +229,11 @@ database and fortunes across container recreation. Check the actual host group
 after reconnecting the device. Do not run a second BBS service against the same
 companion or database.
 
+The Compose service runs with a read-only root filesystem, a `/tmp` tmpfs,
+`cap_drop: ALL`, and `no-new-privileges`. The only writable locations are the
+`bbs-data` volume and `/tmp`; the serial device is reached through the
+`SERIAL_GID` group.
+
 ## Linux systemd installation
 
 The supplied unit uses Python 3.11, a dedicated `tc2bbs` account, and the
@@ -245,7 +252,9 @@ sudo install -o root -g tc2bbs -m 0640 example_config.ini /etc/tc2-bbs-meshcore/
 ```
 
 These are first-install commands: do not overwrite an existing configuration
-or customized fortunes when upgrading. Edit `/etc/tc2-bbs-meshcore/config.ini`
+or customized fortunes when upgrading. The `python3.11` used for the venv must
+be readable by the `tc2bbs` account; an interpreter under a home directory
+that is not traversable by other users will fail with status 203/EXEC. Edit `/etc/tc2-bbs-meshcore/config.ini`
 and set `[interface] port` to the host serial device. Determine its group with
 `stat -c '%G' /dev/ttyUSB0`, then add `tc2bbs` to that device group with
 `sudo usermod -aG <device-group> tc2bbs`. If the device is owned by the root
@@ -266,8 +275,8 @@ sudo journalctl -u MeshCore-bbs.service -f
 After changing configuration or group membership, restart with
 `sudo systemctl restart MeshCore-bbs.service`. The unit stores its database
 and fortunes in `/var/lib/tc2-bbs-meshcore`; the code and virtual environment
-are separate. The unit has not yet been tested as an installed service or on
-hardware.
+are separate. The unit was tested as an installed service on a companion; crash
+restart and boot-time start remain untested.
 
 ## Backups and troubleshooting
 
@@ -316,10 +325,10 @@ the command-line options without requiring a configuration file.
 
 | Component | Current evidence |
 | --- | --- |
-| Python 3.11, Linux Docker image | Automated tests and a radio-free Compose restart/backup smoke test pass. |
+| Python 3.11, Linux Docker image | Automated tests, a radio-free Compose restart/backup smoke test, and a hardened Compose run on a companion (help DM answered) pass. |
 | `meshcore` 2.3.25 | Pinned dependency; serial DM and basic sync workflows have been tested with real radios. |
 | Companion hardware and firmware | Two Heltec V3 companions running v1.19.0-a292187 (build 03-Dec-2026), tested 15-Dec-2026; other combinations are unverified. |
-| Linux systemd | Unit syntax checked; installation and restart have not been tested as an installed service. |
+| Linux systemd | Installed unit ran as a dedicated account with the README paths, connected to a companion, and answered a multi-part bulletin read. Restart after a crash and boot-time start were not tested. |
 | Two-server synchronization | Bulletin and mail exchange, deletion, and offline-service restart tested with the above companions; fault and multi-peer cases remain unverified on hardware. |
 | TCP, BLE, JS8Call | Not supported by the BBS service. |
 
