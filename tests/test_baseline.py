@@ -1,3 +1,4 @@
+import argparse
 import configparser
 import os
 import sqlite3
@@ -12,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import command_handlers
 import db_operations
 import server
-from config_init import initialize_config
+from config_init import initialize_config, merge_config, validate_interface
 from message_processing import process_message, utilities_menu_handlers
 from utils import user_states
 
@@ -111,8 +112,44 @@ class ConfigurationTests(unittest.TestCase):
             factory.assert_called_once_with("/dev/ttyUSB0", [], None, {}, discovery_enabled=False,
                                             admin_keys=[], pairing_peers=[], auto_accept_keys=[],
                                             retry_seconds=3600, poll_seconds=21600, public_channel=None,
-                                            public_cooldown_seconds=3600, public_flood_advert=True)
+                                            public_cooldown_seconds=3600, public_flood_advert=True,
+                                            tcp_host=None, tcp_port=None)
             transport.run.assert_awaited_once()
+
+    def test_server_passes_tcp_companion_address_to_transport(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_config(directory, menu="Q, X")
+            path.write_text(path.read_text().replace(
+                "type = serial\nport = /dev/ttyUSB0", "type = tcp\nhost = 10.0.30.170\ntcp_port = 5000"))
+            transport = MagicMock()
+            transport.run = AsyncMock()
+            with (
+                patch.object(sys, "argv", ["server.py", "--config", str(path)]),
+                patch("server.MeshCoreTransport", return_value=transport) as factory,
+                patch("server.initialize_database"),
+                patch("server.get_db_connection"),
+                patch("server.configure_peers"),
+            ):
+                server.main()
+            self.assertIsNone(factory.call_args.args[0])
+            self.assertEqual(factory.call_args.kwargs["tcp_host"], "10.0.30.170")
+            self.assertEqual(factory.call_args.kwargs["tcp_port"], 5000)
+            transport.run.assert_awaited_once()
+
+    def test_tcp_interface_requires_host_and_valid_port(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_config(directory)
+            path.write_text(path.read_text().replace(
+                "type = serial\nport = /dev/ttyUSB0", "type = tcp\ntcp_port = 5000"))
+            system_config = initialize_config(str(path))
+            with self.assertRaisesRegex(ValueError, "host"):
+                validate_interface(merge_config(system_config, argparse.Namespace(
+                    interface_type=None, port=None, host=None, tcp_port=None)))
+            path.write_text(path.read_text().replace("tcp_port = 5000", "host = 10.0.30.170\ntcp_port = 70000"))
+            with self.assertRaisesRegex(ValueError, "TCP port"):
+                validate_interface(initialize_config(str(path)))
+            path.write_text(path.read_text().replace("70000", "5000"))
+            validate_interface(initialize_config(str(path)))
 
     def test_discovery_channel_setup_is_opt_in(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -141,7 +178,8 @@ class ConfigurationTests(unittest.TestCase):
             factory.assert_called_once_with("/dev/ttyUSB0", [], None, {}, discovery_enabled=True,
                                             admin_keys=[], pairing_peers=[], auto_accept_keys=[],
                                             retry_seconds=3600, poll_seconds=21600, public_channel=None,
-                                            public_cooldown_seconds=3600, public_flood_advert=True)
+                                            public_cooldown_seconds=3600, public_flood_advert=True,
+                                            tcp_host=None, tcp_port=None)
 
     def test_auto_accept_keys_must_be_pinned_pairing_peers(self):
         with tempfile.TemporaryDirectory() as directory:

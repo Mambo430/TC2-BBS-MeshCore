@@ -38,6 +38,10 @@ RECEIVED_CACHE_SECONDS = 300
 RECEIVED_CACHE_SIZE = 4096
 SYNC_ACK_INTERVAL = 30
 SYNC_POLL_SECONDS = 1
+# A silent TCP link may stay open after the companion restarts, so the session
+# probes the companion after this much silence and reconnects if it doesn't answer.
+HEARTBEAT_SECONDS = 60
+HEARTBEAT_TIMEOUT_SECONDS = 10
 
 
 def is_bbs_query(text):
@@ -152,8 +156,10 @@ class MeshCoreTransport:
     def __init__(self, port, allowed_nodes=(), announcement_channel=None, sync_peers=None, discovery_enabled=False,
                  admin_keys=(), pairing_peers=(), auto_accept_keys=(), retry_seconds=RETRY_SECONDS,
                  poll_seconds=POLL_SECONDS, public_channel=None, public_cooldown_seconds=3600,
-                 public_flood_advert=True):
+                 public_flood_advert=True, tcp_host=None, tcp_port=None):
         self.port = port
+        self.tcp_host = tcp_host
+        self.tcp_port = tcp_port
         self.public_channel = public_channel
         self.public_cooldown_seconds = public_cooldown_seconds
         self.public_flood_advert = public_flood_advert
@@ -205,13 +211,19 @@ class MeshCoreTransport:
                 return second
             await asyncio.sleep(max(0.01, second + 1 - now))
 
+    async def connect_radio(self):
+        if self.tcp_host is not None:
+            return await MeshCore.create_tcp(self.tcp_host, self.tcp_port, auto_reconnect=False)
+        return await MeshCore.create_serial(self.port, auto_reconnect=False)
+
     async def run(self):
         delay = 1
+        endpoint = f"{self.tcp_host}:{self.tcp_port}" if self.tcp_host is not None else self.port
         while True:
             radio = None
             try:
-                logger.info("Connecting to MeshCore companion on %s", self.port)
-                radio = await MeshCore.create_serial(self.port, auto_reconnect=False)
+                logger.info("Connecting to MeshCore companion on %s", endpoint)
+                radio = await self.connect_radio()
                 if radio is None:
                     raise ConnectionError("Companion did not respond")
                 logger.info("MeshCore companion connected")
@@ -267,12 +279,20 @@ class MeshCoreTransport:
             contacts = await self.get_contacts(radio)
             logger.info("Loaded %s contacts; listening for direct messages", len(contacts))
             events.put_nowait(Event(EventType.MESSAGES_WAITING, {}))
+            last_seen = time.monotonic()
             while True:
                 secrets = self.sync_secrets()
+                polling = bool(secrets or self.discovery_enabled)
                 try:
-                    event = await asyncio.wait_for(events.get(), timeout=SYNC_POLL_SECONDS) if (secrets or self.discovery_enabled) else await events.get()
+                    event = await asyncio.wait_for(
+                        events.get(), timeout=SYNC_POLL_SECONDS if polling else HEARTBEAT_SECONDS)
                 except asyncio.TimeoutError:
                     event = None
+                if event is not None:
+                    last_seen = time.monotonic()
+                elif not polling or time.monotonic() - last_seen >= HEARTBEAT_SECONDS:
+                    await self.check_companion(radio)
+                    last_seen = time.monotonic()
                 if event is not None and event.type == EventType.DISCONNECTED:
                     raise ConnectionError(event.payload.get("reason", "disconnected"))
                 if event is not None and event.type == EventType.MESSAGES_WAITING:
@@ -289,6 +309,14 @@ class MeshCoreTransport:
         finally:
             for subscription in subscriptions:
                 subscription.unsubscribe()
+
+    async def check_companion(self, radio):
+        try:
+            result = await asyncio.wait_for(radio.commands.send_device_query(), timeout=HEARTBEAT_TIMEOUT_SECONDS)
+        except asyncio.TimeoutError:
+            result = None
+        if result is None or result.type == EventType.ERROR:
+            raise ConnectionError("companion did not answer liveness check")
 
     async def get_contacts(self, radio):
         result = await radio.commands.get_contacts()

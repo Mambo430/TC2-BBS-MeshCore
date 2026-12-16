@@ -5,7 +5,7 @@ TC²-BBS Server for MeshCore by TheCommsChannel (TC²) Modified by Mambo430
 Date: 02/03/2026
 Version: 0.1.0
 
-MeshCore serial BBS service.
+MeshCore companion BBS service over USB serial or TCP.
 """
 
 import asyncio
@@ -15,7 +15,7 @@ import signal
 import sqlite3
 import sys
 
-from config_init import initialize_config, init_cli_parser, merge_config
+from config_init import initialize_config, init_cli_parser, merge_config, validate_interface
 from command_handlers import configure_menus
 from db_operations import get_db_connection, initialize_database
 from meshcore_transport import MeshCoreTransport
@@ -53,11 +53,10 @@ def main():
         return 1
 
     merge_config(system_config, args)
-    if system_config['interface_type'] != 'serial':
-        logging.error("Invalid interface type: only MeshCore serial is supported")
-        return 1
-    if not system_config['port']:
-        logging.error("MeshCore serial port is required; set [interface] port or --port")
+    try:
+        validate_interface(system_config)
+    except ValueError as error:
+        logging.error("Invalid interface configuration: %s", error)
         return 1
     try:
         configure_menus(system_config['config'])
@@ -85,6 +84,8 @@ def main():
             public_channel=system_config['public_channel'],
             public_cooldown_seconds=system_config['public_cooldown_seconds'],
             public_flood_advert=system_config['public_flood_advert'],
+            tcp_host=system_config['host'] if system_config['interface_type'] == 'tcp' else None,
+            tcp_port=system_config['tcp_port'] if system_config['interface_type'] == 'tcp' else None,
         )))
     except (KeyboardInterrupt, asyncio.CancelledError):
         logging.info("Shutting down the server...")

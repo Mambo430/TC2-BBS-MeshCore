@@ -24,7 +24,7 @@ def init_cli_parser() -> argparse.Namespace:
     parser.add_argument(
         "--interface-type", "-i",
         action="store",
-        choices=['serial'],
+        choices=['serial', 'tcp'],
         help="Node interface type",
         default=None)
     
@@ -32,6 +32,19 @@ def init_cli_parser() -> argparse.Namespace:
         "--port", "-p",
         action="store",
         help="Serial port",
+        default=None)
+
+    parser.add_argument(
+        "--host",
+        action="store",
+        help="Companion TCP host (tcp interface)",
+        default=None)
+
+    parser.add_argument(
+        "--tcp-port",
+        action="store",
+        type=int,
+        help="Companion TCP port (tcp interface)",
         default=None)
     
     args = parser.parse_args()
@@ -58,8 +71,36 @@ def merge_config(system_config:dict[str, Any], args:argparse.Namespace) -> dict[
         
     if args.port is not None:
         system_config['port'] = args.port
+
+    if args.host is not None:
+        system_config['host'] = args.host
+
+    if args.tcp_port is not None:
+        system_config['tcp_port'] = args.tcp_port
         
     return system_config
+
+
+def validate_interface(system_config: dict[str, Any]) -> None:
+    """Checks that the selected interface type has the settings it needs.
+
+    Args:
+        system_config (dict[str, Any]): System config dict after merge_config()
+
+    Raises:
+        ValueError: If the interface type is unknown or a required setting is missing or out of range.
+    """
+    interface_type = system_config['interface_type']
+    if interface_type == 'serial':
+        if not system_config['port']:
+            raise ValueError("serial port is required; set [interface] port or --port")
+    elif interface_type == 'tcp':
+        if not system_config['host']:
+            raise ValueError("TCP host is required; set [interface] host or --host")
+        if not system_config['tcp_port'] or not 1 <= system_config['tcp_port'] <= 65535:
+            raise ValueError("TCP port must be between 1 and 65535; set [interface] tcp_port or --tcp-port")
+    else:
+        raise ValueError(f"Invalid interface type '{interface_type}': expected serial or tcp")
 
 
 def initialize_config(config_file: str = None) -> dict[str, Any]:
@@ -68,8 +109,9 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
 
     Returns a dict with the following entries:
     config - parsed config file
-    interface_type - type of the active interface
+    interface_type - type of the active interface ('serial' or 'tcp')
     port - serial port name for serial interface
+    host, tcp_port - companion address for tcp interface
     bbs_nodes - list of peer nodes to sync with
 
     Args:
@@ -96,6 +138,8 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
 
     interface_type = config['interface']['type']
     port = config['interface'].get('port', None)
+    host = config['interface'].get('host', None)
+    tcp_port = config.getint('interface', 'tcp_port', fallback=None)
 
     def read_keys(section, option):
         value = config.get(section, option, fallback='').strip()
@@ -163,6 +207,8 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
         'config': config,
         'interface_type': interface_type,
         'port': port,
+        'host': host,
+        'tcp_port': tcp_port,
         'bbs_nodes': bbs_nodes,
         'sync_enabled': sync_enabled,
         'sync_peers': sync_peers,

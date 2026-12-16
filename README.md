@@ -223,6 +223,25 @@ database and fortunes across container recreation. Check the actual host group
 after reconnecting the device. Do not run a second BBS service against the same
 companion or database.
 
+To use a companion on WiFi instead of USB, set the interface in `config.ini`
+and start with the TCP override, which removes the serial device mapping so the
+container starts without `/dev/ttyUSB0`:
+
+```ini
+[interface]
+type = tcp
+host = 10.0.30.170
+tcp_port = 5000
+```
+
+```sh
+docker compose -f docker/docker-compose.yaml -f docker/docker-compose.tcp.yaml up -d
+```
+
+The override uses `!reset`, which requires Docker Compose 2.24 or newer. The
+companion must run WiFi companion firmware with its TCP server enabled, and the
+container must be able to reach its address.
+
 The Compose service runs with a read-only root filesystem, a `/tmp` tmpfs,
 `cap_drop: ALL`, and `no-new-privileges`. The only writable locations are the
 `bbs-data` volume and `/tmp`; the serial device is reached through the
@@ -310,9 +329,12 @@ cp -n example_config.ini config.ini
 python server.py --config config.ini
 ```
 
-The process needs permission to access the companion's serial device. Only
-serial connections are currently supported. `python server.py --help` lists
-the command-line options without requiring a configuration file.
+The process needs permission to access the companion's serial device for
+`type = serial`. For `type = tcp`, it needs network access to the companion's
+`host` and `tcp_port`. The same options can be given on the command line
+(`--interface-type`, `--port`, `--host`, `--tcp-port`), which override
+`config.ini`. `python server.py --help` lists the command-line options without
+requiring a configuration file.
 
 ## Compatibility and release validation
 
@@ -323,7 +345,8 @@ the command-line options without requiring a configuration file.
 | Companion hardware and firmware | Two Heltec V3 companions running v1.19.0-a292187 (build 03-Dec-2026), tested 15-Dec-2026; other combinations are unverified. |
 | Linux systemd | Installed unit runs as a dedicated account using the README paths. Crash restart and boot-time start are unverified. |
 | Two-server synchronization | Mail and bulletin exchange, deletion, and offline-service restart work between two companions; multi-peer and fault cases are unverified. |
-| TCP, BLE | Not supported by the BBS service. |
+| WiFi companion over TCP (`type = tcp`) | LilyGo T-Beam (SX1276) on firmware v1.18.0 at port 5000, 16-Dec-2026: handshake, DM round trip, reconnect after a companion power cycle (the service sends a liveness query after 60 seconds of silence and reconnects if it gets no answer), and a 37-minute stability run without spurious reconnects. Other BBS workflows over TCP are unverified. |
+| BLE | Not supported by the BBS service. |
 
 GitHub Actions runs the offline tests on Python 3.11 and in the built image.
 CI cannot validate firmware, serial permissions, radio delivery, or airtime.

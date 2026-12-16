@@ -1,0 +1,9 @@
+# Override for a companion reached over WiFi/TCP instead of USB serial.
+# Set [interface] type = tcp, host, and tcp_port in config.ini, then run:
+#   docker compose -f docker/docker-compose.yaml -f docker/docker-compose.tcp.yaml up -d
+# This removes the serial device mapping and its group, so the service starts
+# without /dev/ttyUSB0 present on the host.
+services:
+  tc2-bbs-meshcore:
+    devices: !reset []
+    group_add: !reset []

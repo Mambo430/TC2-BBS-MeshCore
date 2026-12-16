@@ -43,7 +43,13 @@ class FakeRadio:
         self.commands = self
         self.self_info = {"public_key": SELF}
         self.get_contacts_count = 0
+        self.device_query_reply = Event(EventType.DEVICE_INFO, {})
         self.disconnect = AsyncMock()
+
+    async def send_device_query(self):
+        if self.device_query_reply is None:
+            await asyncio.sleep(3600)
+        return self.device_query_reply
 
     def subscribe(self, event_type, callback):
         self.subscriptions.setdefault(event_type, []).append(callback)
@@ -263,6 +269,22 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         self.assertEqual(radio.sent, [])
 
+    async def test_unresponsive_companion_ends_session_for_reconnect(self):
+        radio = FakeRadio({})
+        radio.device_query_reply = None
+        with patch("meshcore_transport.HEARTBEAT_SECONDS", 0.01), \
+                patch("meshcore_transport.HEARTBEAT_TIMEOUT_SECONDS", 0.01):
+            _, task = await self.start_session(radio)
+            with self.assertRaises(ConnectionError):
+                await asyncio.wait_for(task, 1)
+
+    async def test_responsive_companion_keeps_session_running(self):
+        radio = FakeRadio({})
+        with patch("meshcore_transport.HEARTBEAT_SECONDS", 0.01):
+            _, task = await self.start_session(radio)
+            await asyncio.sleep(0.1)
+        self.assertFalse(task.done())
+
     async def test_disconnect_ends_session_and_unsubscribes(self):
         radio = FakeRadio({})
         _, task = await self.start_session(radio)
@@ -341,6 +363,15 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             first.disconnect.assert_awaited_once()
             second.disconnect.assert_awaited_once()
             self.assertEqual(second.sent[0][0], BOB)
+
+    async def test_tcp_interface_connects_to_configured_companion(self):
+        radio = FakeRadio({})
+        transport = MeshCoreTransport(None, tcp_host="10.0.30.170", tcp_port=5000)
+        with patch("meshcore_transport.MeshCore.create_tcp", new=AsyncMock(return_value=radio)) as tcp, \
+                patch("meshcore_transport.MeshCore.create_serial", new=AsyncMock()) as serial:
+            self.assertIs(await transport.connect_radio(), radio)
+        tcp.assert_awaited_once_with("10.0.30.170", 5000, auto_reconnect=False)
+        serial.assert_not_awaited()
 
     async def test_discovery_setup_is_gated_and_failure_does_not_stop_bbs(self):
         radio = FakeRadio({ALICE: contact(ALICE)}, [direct(ALICE)])
