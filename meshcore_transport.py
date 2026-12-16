@@ -441,10 +441,12 @@ class MeshCoreTransport:
         if self.discovery_enabled and sender_id in self.admin_keys:
             reply = admin_command_reply(get_db_connection(), text, self.pairing_peers)
             if reply is not None:
-                timestamp = await self.message_timestamp(sender_id, reply)
-                result = await radio.commands.send_msg_with_retry(matches[0], reply, timestamp=timestamp)
-                if result is None or result.type != EventType.MSG_SENT:
-                    logger.warning("Administrator reply was not acknowledged by the companion")
+                for chunk in split_message(reply):
+                    timestamp = await self.message_timestamp(sender_id, chunk)
+                    result = await radio.commands.send_msg_with_retry(matches[0], chunk, timestamp=timestamp)
+                    if result is None or result.type != EventType.MSG_SENT:
+                        logger.warning("Administrator reply was not acknowledged by the companion")
+                        break
                 return contacts
         interface = BBSInterface(contacts, self.allowed_nodes, self.announcement_channel)
         state = get_user_state(sender_id)

@@ -134,7 +134,8 @@ companion slot if needed. Pairing is manual and limited to pinned peers:
 - `pairing_peers` lists the only public keys that may pair with this BBS. Requests
   from other peers are ignored.
 - `admin_keys` lists administrators who may send these DMs to the BBS:
-  `pr` lists pending incoming requests, `pa <id>` or `pd <id>` accepts or denies
+  `pr` lists pending incoming requests, `ps` shows open requests and sync peers
+  (`sync handshake` or `sync manual`), `pa <id>` or `pd <id>` accepts or denies
   one, `pi <key prefix>` starts an outgoing request to a pinned peer, and
   `pv <key prefix>` revokes a handshake-paired peer's sync secret and stops sync
   with it. IDs and key prefixes must match exactly one entry (at least 8 hex

@@ -83,6 +83,8 @@ survive restarts. Current behavior:
 - Administrators (full 64-hex keys in `[discovery] admin_keys`) manage requests
   by direct message, and only when discovery is enabled:
   - `pr` lists up to 5 pending incoming requests as `<reqid8> <peer8>`.
+  - `ps` lists up to 5 open requests as `<in|out> <state> <reqid8> <peer8>` and
+    sync peers as `sync <handshake|manual> <peer8>`.
   - `pa <prefix>` accepts and `pd <prefix>` denies a pending incoming request.
     The prefix must be at least 8 hex characters and match exactly one request.
   - `pi <prefix>` starts an outgoing request to a pinned peer whose key matches

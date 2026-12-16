@@ -7,8 +7,10 @@ from unittest.mock import AsyncMock, patch
 from meshcore import EventType
 from meshcore.events import Event
 
+import db_operations
 from discovery_protocol import PairingStatus, pairing_request_frame
 from meshcore_transport import MeshCoreTransport
+from sync_store import configure_peers
 from pairing_admin import admin_command_reply
 from pairing_store import (
     HISTORY_SECONDS, MAX_PENDING_INCOMING_PER_PEER, MAX_UNANSWERED_SENDS, PairingError,
@@ -148,6 +150,24 @@ class PairingAdminTests(unittest.TestCase):
         self.assertEqual(self.conn.execute(
             "SELECT COUNT(*) FROM pairing_requests WHERE direction='outgoing' AND peer=?", (PEER,)
         ).fetchone()[0], 1)
+
+    def initialize_sync_tables(self):
+        with patch("db_operations.get_db_connection", return_value=self.conn):
+            db_operations.initialize_database()
+
+    def test_status_lists_open_requests_and_sync_peers(self):
+        self.initialize_sync_tables()
+        receive_request(self.conn, PEER, REQUEST)
+        configure_peers(self.conn, [OTHER])
+        status = admin_command_reply(self.conn, "ps", [PEER])
+        self.assertIn(f"in pending {REQUEST[:8]} {PEER[:8]}", status)
+        self.assertIn(f"sync manual {OTHER[:8]}", status)
+        for line in status.split("\n"):
+            self.assertLessEqual(len(line.encode()), 120)
+
+    def test_status_reports_empty_state(self):
+        self.initialize_sync_tables()
+        self.assertEqual(admin_command_reply(self.conn, "ps", [PEER]), "No open requests and no sync peers")
 
     def state(self, request_id):
         return self.conn.execute(

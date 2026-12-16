@@ -128,6 +128,14 @@ def load_handshake_secrets(conn):
     return {peer: bytes(secret) for peer, secret in conn.execute("SELECT peer, secret FROM sync_secrets")}
 
 
+def list_sync_peers(conn):
+    """Return (peer, handshake_derived) for every peer that sync is configured with."""
+    return conn.execute(
+        "SELECT p.peer, EXISTS (SELECT 1 FROM sync_secrets s WHERE s.peer=p.peer) "
+        "FROM sync_peers p ORDER BY p.peer"
+    ).fetchall()
+
+
 def revoke_handshake_peer(conn, peer):
     """Remove a handshake-derived secret and stop syncing with that peer.
 

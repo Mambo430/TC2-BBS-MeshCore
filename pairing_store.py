@@ -162,6 +162,16 @@ def list_pending_incoming(conn, now=None):
     ).fetchall()
 
 
+def list_open_requests(conn):
+    """Return (direction, state, request_id, peer) for requests with no handshake outcome yet."""
+    return conn.execute(
+        "SELECT r.direction, r.state, r.request_id, r.peer FROM pairing_requests r "
+        "WHERE r.state IN ('pending', 'accepted') "
+        "AND NOT EXISTS (SELECT 1 FROM pairing_handshake_outcomes o WHERE o.request_id=r.request_id) "
+        "ORDER BY r.created_at"
+    ).fetchall()
+
+
 def decide_incoming_request(conn, request_id, accept, now=None):
     """Accept or deny a pending incoming request. Returns False if it is not pending.
 
