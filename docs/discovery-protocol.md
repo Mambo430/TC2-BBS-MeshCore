@@ -115,7 +115,6 @@ survive restarts. Current behavior:
   BBS answers only that handshake's first message. When a handshake completes,
   the BBS expires its other open requests for that peer, so they are not
   restarted. A duplicate handshake would store different secrets on each side.
-  Live test: both sides stored secret fingerprint `62ba32a0bbc00e1b`.
 - Liveness cost: the higher-key BBS never starts a handshake. If the lower-key
   BBS is offline or its request was denied or expired, no handshake runs until
   it sends a new request.
