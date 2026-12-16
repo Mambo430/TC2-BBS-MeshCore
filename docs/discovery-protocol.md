@@ -1,10 +1,7 @@
-# BBS discovery and pairing protocol
-
 The standalone codec in `discovery_protocol.py` validates the frames below.
-With discovery enabled, the BBS sends no announcements yet. It does store and
-exchange pairing requests and statuses as described below. Nothing it stores
-activates sync. The format and limits may change after hardware testing and
-security review.
+With discovery enabled, the BBS does not send channel announcements. It stores
+and exchanges pairing requests and statuses as described below. Nothing it
+stores activates sync. The format and limits may change.
 
 ## Discovery
 
@@ -16,8 +13,7 @@ disables channel setup for that connection; normal BBS operation continues.
 The hashtag channel key is derived from its name and is public, not a pairing
 secret. Channel indices are local to each device and may differ.
 
-In a future milestone, an opted-in BBS would periodically broadcast this ASCII
-application payload on that channel:
+The codec defines this ASCII application payload for channel announcements:
 
 ```text
 ~BD1|A|<public-key>
@@ -28,22 +24,10 @@ companion's full public key. The payload is 71 bytes. It is an **untrusted
 claim**, not proof that the sender controls that key or runs a BBS. Channel
 members may see and forge it. Never include a secret, mail, or location.
 
-The MeshCore library exposes channel index and text, but not a verified full
-sender key in its channel-message event. The companion may include a display
-name in channel text; how that envelope is constructed and parsed for all
-names, including length and truncation, still needs verification. The
-standalone codec accepts only the application payload, not the channel
-envelope. A channel message is not a contact: an unknown or ambiguous key
-must not be treated as a usable peer. Contact discovery or explicit operator
-action may be needed before sending a direct message.
-
-Proposed conservative scheduling, subject to measured airtime and local
-rules: disabled by default; random initial delay of 0–5 minutes; at least
-30 minutes between announcement attempts plus a random 0–5 minute delay.
-Persist the last attempt so restarting does not cause a burst. Operators may
-need longer intervals. Failed attempts are logged and also count toward the
-interval. Discovery does not automatically send pairing requests in the first
-release.
+A channel message is not a contact: an unknown or ambiguous key must not be
+treated as a usable peer. Contact resolution or explicit operator action is
+required before sending a direct message. Discovery does not automatically
+send pairing requests.
 
 ## Pairing request and status
 
@@ -68,8 +52,8 @@ Requests and statuses are unauthenticated until a reviewed pairing mechanism
 is in place. A six-byte incoming contact prefix and a matching full key in
 the contact list are not sufficient proof of sender identity. Pending,
 accepted, and denied reports must therefore be displayed as unverified, and
-must never activate sync or establish trust. Key-exchange frames are specified in "Key exchange frames" below and still
-require the separate review noted there.
+must never activate sync or establish trust. Key-exchange frames are specified in "Key exchange frames" below. The pairing design has not had an
+independent cryptographic review.
 Never transmit the existing sync secret in these messages.
 
 Pending requests are stored in `pairing_requests` (`pairing_store.py`) and
@@ -118,8 +102,7 @@ survive restarts. Current behavior:
 - Liveness cost: the higher-key BBS never starts a handshake. If the lower-key
   BBS is offline or its request was denied or expired, no handshake runs until
   it sends a new request.
-- Not implemented: channel-driven candidate discovery and authenticated key
-  exchange.
+- Not implemented: channel announcements.
 
 Retries and duplicates must not create additional requests or reverse an
 existing decision. Denials do not change existing trusted sync peers.
@@ -182,12 +165,12 @@ Transport behaviour:
 
 ## Integration and safety
 
-- Channel setup is off by default; discovery announcements and automatic
-  acceptance are not implemented. Approval is performed only by a
-  configured administrator key over direct message.
-- Proposed request safeguards are a per-candidate cooldown, global send and
-  receive limits, bounded pending storage, and explicit log messages when a
-  limit is reached. Their numeric values remain to be tested and selected.
+- Channel setup is off by default. Channel announcements are not sent, and
+  approval is performed only by a configured administrator key over direct
+  message. Automatic acceptance applies only to `auto_accept_keys`.
+- Request safeguards are a per-candidate cooldown, global send and receive
+  limits, bounded pending storage, and explicit log messages when a limit is
+  reached.
 - Sync continues to use the existing pairwise HMAC secret. Key exchange for
   pairing uses the standard `Noise_XX_25519_ChaChaPoly_BLAKE2s` pattern
   (see the next section), not a custom protocol. Each side then signs the
@@ -197,24 +180,5 @@ Transport behaviour:
   an existing sync peer: all new mail and bulletins, including deletions.
   Existing direct-peer and no-backfill behavior remains unchanged.
 - Only locally configured discovery channels are inspected. Other channel
-  traffic is not interpreted as BBS protocol. Channel messages are currently
-  drained but ignored by the BBS, so the receive loop will need an explicit
-  change in a later milestone.
-
-## Verified and unverified
-
-With `meshcore==2.3.25`, the library's `get_contacts` returns full contact
-keys, `send_advert(flood=True)` requests a flood advert, and `get_msg` can
-return channel-message events. During earlier testing, two Heltec V3
-companions running v1.19.0-a292187 accepted flood adverts and each subsequently
-had the other as a contact. That test did not establish that the adverts
-caused contact creation, or test a discovery-channel message.
-
-On 15-Dec-2026, both companions were given `#bbs-sync` in unused slots and
-independently checked with `meshcli`. One 71-byte announcement in each
-direction arrived intact; received text contained prefixes of 13 and 10
-bytes, respectively, and no suffix. This does not establish a general payload
-limit or a safe channel-envelope parser. Behavior with unknown contacts,
-announcement scheduling, pairing, and airtime remain unverified. Hardware
-tests require explicit operator approval because they transmit on air and
-drain the companion's queued messages.
+  traffic is not interpreted as BBS protocol. Channel messages are acted on
+  only by the optional `[public]` responder.

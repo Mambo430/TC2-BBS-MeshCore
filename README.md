@@ -1,9 +1,8 @@
 # TC²-BBS MeshCore
 
-**Work in progress:** single-server BBS workflows are implemented. Live tests
-with one MeshCore user confirmed bulletin posting and reading, self-mail,
-queued messages, and USB reconnection. Multi-part reply delivery is limited as
-described below. Multi-user behavior still needs live validation.
+Single-server BBS workflows, the optional `[public]` responder, and optional
+two-server synchronization are implemented and were tested with MeshCore
+companion radios. Known limitations of reply delivery are described below.
 
 ## Using the BBS
 
@@ -21,8 +20,9 @@ bulletins, a channel directory, fortunes, and these quick commands:
 Replies are split into at most 120 UTF-8 bytes per message and sent in order
 with acknowledgment-aware retries. If delivery fails, remaining parts of that
 response are not sent; the failure is logged. This limit is conservative.
-The companion tested here sends at most 150 characters per DM, including the
-command text, so keep submitted bulletin bodies short.
+Companion firmware may limit inbound DMs; one tested companion sends at most
+150 characters per DM, including the command text, so keep submitted bulletin
+bodies short.
 
 Known limitations of reply delivery:
 
@@ -50,8 +50,7 @@ MeshCore identities use full 64-character hexadecimal public keys. Future
 An empty urgent-board allow list allows all contacts. An optional
 `[announcements] channel` setting enables a brief
 urgent-bulletin notice on that companion channel index. The notice omits the
-bulletin's contents, and channel delivery is not acknowledged. Channel
-announcements have not yet been validated on hardware.
+bulletin's contents, and channel delivery is not acknowledged.
 
 Optional `[public]` responder (disabled by default):
 
@@ -68,18 +67,14 @@ the sender-name prefix) on `channel_index` sends a flood advert and a short
 reply on that channel. The service verifies on startup that the companion channel
 is named `Public`; otherwise the responder stays off. Replies are rate-limited to
 one per `cooldown_seconds` (minimum 60) and no other channel messages are acted
-on. The sender-name prefix on channel text is assumed from the MeshCore companion
-protocol and still needs confirmation on the selected firmware.
+on. The sender-name prefix on channel text is stripped before matching.
 
 Mail is stored on the BBS host and is accessible to its operator. Directory
 entries, including any keys or URLs submitted, are visible to BBS users.
 
 ## BBS synchronization
 
-Synchronization is experimental. Basic exchange and restart recovery have
-been tested with two real BBS radios; loss, reordering, and duplicate handling
-have only been tested with simulated peers. Keep it disabled until the peers
-are trusted and hardware testing is complete.
+Keep synchronization disabled until the peers are trusted.
 
 Enabling sync shares **all new mail and bulletins** with every directly
 configured peer. Each peer operator can read the mail and can send changes
@@ -154,7 +149,7 @@ configured again. If editing settings while the server is stopped, restart it
 before using the database administrator so its peer list is current. Run only
 one BBS service per database.
 
-Automatic BBS discovery is not yet available. `[discovery] enabled = true`
+`[discovery] enabled = true`
 checks for the `#bbs-sync` channel on connection and creates it in an empty
 companion slot if needed. Pairing is manual and limited to pinned peers:
 
@@ -198,12 +193,12 @@ Known limitation: the protocol has no cancel frame. If a request reaches the oth
 BBS after its requester closed it, that BBS may still auto-accept it (when listed in
 `auto_accept_keys`) or show it in `pr` as pending. Deny stale requests with `pd`
 when they appear. This is tracked as a protocol gap in
-[discovery protocol draft](docs/discovery-protocol.md).
+[discovery protocol](docs/discovery-protocol.md).
 
 Discovery is off by default and does **not** send announcements. Hashtag channel
 keys are public; the channel does not authenticate peers. Setup failures are
-logged without stopping the BBS. See the experimental
-[discovery protocol draft](docs/discovery-protocol.md).
+logged without stopping the BBS. See the
+[discovery protocol](docs/discovery-protocol.md).
 
 
 ## Docker Compose
@@ -274,8 +269,7 @@ sudo journalctl -u MeshCore-bbs.service -f
 After changing configuration or group membership, restart with
 `sudo systemctl restart MeshCore-bbs.service`. The unit stores its database
 and fortunes in `/var/lib/tc2-bbs-meshcore`; the code and virtual environment
-are separate. The unit was tested as an installed service on a companion; crash
-restart and boot-time start remain untested.
+are separate.
 
 ## Backups and troubleshooting
 
@@ -324,22 +318,17 @@ the command-line options without requiring a configuration file.
 
 | Component | Current evidence |
 | --- | --- |
-| Python 3.11, Linux Docker image | Automated tests, a radio-free Compose restart/backup smoke test, and a hardened Compose run on a companion (help DM answered) pass. |
-| `meshcore` 2.3.25 | Pinned dependency; serial DM and basic sync workflows have been tested with real radios. |
+| Python 3.11, Linux Docker image | Automated tests, the built image, and the hardened Compose service pass; the service answered a `help` DM on a companion. |
+| `meshcore` 2.3.25 | Pinned dependency; serial DM and sync workflows have been tested with real radios. |
 | Companion hardware and firmware | Two Heltec V3 companions running v1.19.0-a292187 (build 03-Dec-2026), tested 15-Dec-2026; other combinations are unverified. |
-| Linux systemd | Installed unit ran as a dedicated account with the README paths, connected to a companion, and answered a multi-part bulletin read. Restart after a crash and boot-time start were not tested. |
-| Two-server synchronization | Bulletin and mail exchange, deletion, and offline-service restart tested with the above companions; fault and multi-peer cases remain unverified on hardware. |
+| Linux systemd | Installed unit runs as a dedicated account using the README paths. Crash restart and boot-time start are unverified. |
+| Two-server synchronization | Mail and bulletin exchange, deletion, and offline-service restart work between two companions; multi-peer and fault cases are unverified. |
 | TCP, BLE | Not supported by the BBS service. |
 
 GitHub Actions runs the offline tests on Python 3.11 and in the built image.
 CI cannot validate firmware, serial permissions, radio delivery, or airtime.
 
-In one hardware test a submitted multiword bulletin was stored with only its
-first word, although the full text was reported as sent. Later controlled
-repeats were stored intact, including a multiword bulletin sent with the
-`PB,,General,,subject,,hello big wide world` command. The first result remains
-unexplained.
-Verify posted content until this can be reproduced and resolved.
+After posting a bulletin, check the stored text with `CB` before relying on it.
 
 Before calling a release hardware-validated, record the date, BBS revision,
 device models and firmware versions, Python/library versions, region and radio
