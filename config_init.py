@@ -107,8 +107,12 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
 
     bbs_nodes = read_keys('sync', 'bbs_nodes')
     sync_peers = {}
-    if config.getboolean('sync', 'enabled', fallback=False):
-        if not bbs_nodes or len(set(bbs_nodes)) != len(bbs_nodes):
+    discovery_enabled = config.getboolean('discovery', 'enabled', fallback=False)
+    sync_enabled = config.getboolean('sync', 'enabled', fallback=False)
+    if sync_enabled:
+        if not bbs_nodes and not discovery_enabled:
+            raise ValueError("[sync] bbs_nodes must list peers when discovery is disabled")
+        if len(set(bbs_nodes)) != len(bbs_nodes):
             raise ValueError("[sync] bbs_nodes must contain distinct peer public keys")
         if len({key[:12] for key in bbs_nodes}) != len(bbs_nodes):
             raise ValueError("[sync] peer public-key prefixes must be distinct")
@@ -135,7 +139,6 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
         announcement_channel = config.getint('announcements', 'channel')
         if not 0 <= announcement_channel <= 255:
             raise ValueError("[announcements] channel must be between 0 and 255")
-    discovery_enabled = config.getboolean('discovery', 'enabled', fallback=False)
     admin_keys = read_keys('discovery', 'admin_keys')
     pairing_peers = read_keys('discovery', 'pairing_peers')
 
@@ -144,6 +147,7 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
         'interface_type': interface_type,
         'port': port,
         'bbs_nodes': bbs_nodes,
+        'sync_enabled': sync_enabled,
         'sync_peers': sync_peers,
         'allowed_nodes': allowed_nodes,
         'announcement_channel': announcement_channel,

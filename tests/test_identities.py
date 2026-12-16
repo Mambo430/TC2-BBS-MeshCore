@@ -67,3 +67,16 @@ class ContactIdentityTests(unittest.TestCase):
             path.write_text(base + "[sync]\nbbs_nodes=!12345678\n")
             with self.assertRaisesRegex(ValueError, "bbs_nodes"):
                 initialize_config(str(path))
+
+    def test_sync_without_static_peers_requires_discovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.ini"
+            base = ("[interface]\ntype=serial\n[menu]\nmain_menu_items=X\n"
+                    "bbs_menu_items=X\nutilities_menu_items=X\n[sync]\nenabled=true\n")
+            path.write_text(base)
+            with self.assertRaisesRegex(ValueError, "bbs_nodes"):
+                initialize_config(str(path))
+            path.write_text(base + "[discovery]\nenabled=true\n")
+            config = initialize_config(str(path))
+            self.assertTrue(config["sync_enabled"])
+            self.assertEqual(config["sync_peers"], {})

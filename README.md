@@ -77,7 +77,10 @@ Never commit the secret or include it in the image. Securely provision the
 same file contents on the other server, and ensure the service user can read
 its local copy. Each companion must have the other companion as a contact.
 A peer configured by hand cannot be paired over the radio, and a handshake
-never replaces its manual secret. On each server add the other companion's
+never replaces its manual secret. Static `bbs_nodes` entries are only needed
+for hand-configured peers; with `[discovery] enabled = true`, handshake-paired
+peers need no static entry.
+On each server add the other companion's
 full lowercase public key:
 
 ```ini

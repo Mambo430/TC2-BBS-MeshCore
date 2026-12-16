@@ -70,7 +70,7 @@ def main():
         logging.error("Unable to initialize BBS database: %s", error)
         return 1
     logging.info("BBS enabled; synchronization %s; JS8Call unavailable",
-                 "enabled" if system_config['sync_peers'] else "disabled")
+                 "enabled" if system_config['sync_enabled'] else "disabled")
 
     try:
         asyncio.run(run_until_stopped(MeshCoreTransport(
