@@ -143,6 +143,19 @@ companion slot if needed. Pairing is manual and limited to pinned peers:
 - A decision is delivered to the peer on its next poll, which runs every 6 hours.
   Acceptance is the remote peer's report and never activates sync.
 
+If a handshake ends with one side paired and the other not (this happens when the
+final acknowledgement is lost), recover from the side that is paired:
+
+1. On that BBS, run `pv <responder key prefix>`. This removes its sync secret and
+   closes its open requests for that peer.
+2. Run `pi <responder key prefix>` on the same BBS to queue a new request.
+3. On the other BBS, run `pr`, then `pa <id>` to approve the new request.
+
+The other BBS may still hold its earlier accepted request. It cannot be closed by
+`pv` while it has no secret, and it is not listed by `pr`. It is harmless: it only
+authorizes the old request ID, which the paired side has already recorded as
+complete, so no handshake will reuse it.
+
 Discovery is off by default and does **not** send announcements. Hashtag channel
 keys are public; the channel does not authenticate peers. Setup failures are
 logged without stopping the BBS. See the experimental
