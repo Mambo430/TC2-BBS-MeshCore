@@ -163,6 +163,10 @@ final acknowledgement is lost), recover from the side that is paired:
 2. Run `pi <responder key prefix>` on the same BBS to queue a new request.
 3. On the other BBS, run `pr`, then `pa <id>` to approve the new request.
 
+Simultaneous requests: only the BBS with the lower public key starts the handshake,
+so the two BBSes cannot store different secrets. The higher-key BBS does not start a
+handshake, so the pairing waits for the lower-key BBS to send a request.
+
 Known limitation: the protocol has no cancel frame. If a request reaches the other
 BBS after its requester closed it, that BBS may still auto-accept it (when listed in
 `auto_accept_keys`) or show it in `pr` as pending. Deny stale requests with `pd`

@@ -18,6 +18,7 @@ from sync_store import load_handshake_secrets
 
 
 REQUEST_ID = "0123456789abcdef" * 2
+OTHER_REQUEST_ID = "fedcba9876543210" * 2
 
 
 class Bus:
@@ -38,8 +39,8 @@ class Bus:
 
 
 class Side:
-    def __init__(self, bus, name, clock):
-        self.key = Ed25519PrivateKey.generate()
+    def __init__(self, bus, name, clock, key=None):
+        self.key = key or Ed25519PrivateKey.generate()
         self.public = self.key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
         self.name = name
         self.conn = sqlite3.connect(":memory:")
@@ -66,12 +67,21 @@ class Side:
         return None if row is None else row[0]
 
 
+def _public_hex(key):
+    return key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+
+
 def _pair(bus_clock=None, accept=True):
-    """Return (initiator, responder) sides with the request accepted on both ends."""
+    """Return (initiator, responder) sides with the request accepted on both ends.
+
+    The initiator is always the node with the lower public key, which is the one that
+    starts a handshake when requests are open in both directions.
+    """
     bus = Bus()
     clock = bus_clock or [0.0]
-    initiator = Side(bus, "initiator", clock)
-    responder = Side(bus, "responder", clock)
+    keys = sorted((Ed25519PrivateKey.generate() for _ in range(2)), key=_public_hex)
+    initiator = Side(bus, "initiator", clock, keys[0])
+    responder = Side(bus, "responder", clock, keys[1])
     create_outgoing_request(initiator.conn, responder.public, REQUEST_ID)
     receive_status(initiator.conn, responder.public, REQUEST_ID, PairingStatus.ACCEPTED)
     receive_request(responder.conn, initiator.public, REQUEST_ID)
@@ -80,6 +90,26 @@ def _pair(bus_clock=None, accept=True):
     initiator.create({responder.public})
     responder.create({initiator.public})
     return initiator, responder
+
+
+def _lower_and_higher(clock):
+    """Return (lower, higher) sides, where lower has the lower public key."""
+    bus = Bus()
+    keys = sorted((Ed25519PrivateKey.generate() for _ in range(2)), key=_public_hex)
+    return Side(bus, "lower", clock, keys[0]), Side(bus, "higher", clock, keys[1])
+
+
+def _outcome(side, request_id):
+    row = side.conn.execute(
+        "SELECT state FROM pairing_handshake_outcomes WHERE request_id=?", (request_id,),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def _state(side, request_id):
+    return side.conn.execute(
+        "SELECT state FROM pairing_requests WHERE request_id=?", (request_id,),
+    ).fetchone()[0]
 
 
 async def _run(sides, rounds, clock, step=0):
@@ -168,6 +198,53 @@ class HandshakeDriverTests(unittest.TestCase):
         asyncio.run(_run([initiator, responder], 10, clock, HANDSHAKE_RETRY_SECONDS))
         self.assertEqual(len(dropped), 1)
         self.assertEqual(initiator.outcome(), "complete")
+
+    def test_higher_key_node_never_starts_a_handshake(self):
+        clock = [0.0]
+        initiator, responder = _pair(clock)
+        sent = []
+        original_send = responder.driver._send
+
+        async def record(peer, text):
+            sent.append(text)
+            return await original_send(peer, text)
+
+        responder.driver._send = record
+        asyncio.run(_run([responder], 5, clock, HANDSHAKE_RETRY_SECONDS))
+        self.assertEqual(sent, [])
+
+    def test_simultaneous_requests_converge_on_one_secret(self):
+        clock = [0.0]
+        lower, higher = _lower_and_higher(clock)
+        create_outgoing_request(lower.conn, higher.public, REQUEST_ID)
+        receive_status(lower.conn, higher.public, REQUEST_ID, PairingStatus.ACCEPTED)
+        receive_request(higher.conn, lower.public, REQUEST_ID)
+        decide_incoming_request(higher.conn, REQUEST_ID, True)
+        create_outgoing_request(higher.conn, lower.public, OTHER_REQUEST_ID)
+        receive_status(higher.conn, lower.public, OTHER_REQUEST_ID, PairingStatus.ACCEPTED)
+        receive_request(lower.conn, higher.public, OTHER_REQUEST_ID)
+        decide_incoming_request(lower.conn, OTHER_REQUEST_ID, True)
+        lower.create({higher.public})
+        higher.create({lower.public})
+        asyncio.run(_run([lower, higher], 10, clock))
+        for side in (lower, higher):
+            self.assertEqual(_outcome(side, REQUEST_ID), "complete")
+            self.assertEqual(_state(side, OTHER_REQUEST_ID), "expired")
+        lower_secret = load_handshake_secrets(lower.conn)[higher.public]
+        self.assertEqual(lower_secret, load_handshake_secrets(higher.conn)[lower.public])
+
+    def test_peers_pending_outgoing_request_is_accepted_by_the_handshake(self):
+        clock = [0.0]
+        lower, higher = _lower_and_higher(clock)
+        create_outgoing_request(higher.conn, lower.public, REQUEST_ID)
+        receive_request(lower.conn, higher.public, REQUEST_ID)
+        decide_incoming_request(lower.conn, REQUEST_ID, True)
+        lower.create({higher.public})
+        higher.create({lower.public})
+        asyncio.run(_run([lower, higher], 10, clock))
+        self.assertEqual(_outcome(higher, REQUEST_ID), "complete")
+        self.assertEqual(_state(higher, REQUEST_ID), "accepted")
+        self.assertEqual(_outcome(lower, REQUEST_ID), "complete")
 
 
 if __name__ == "__main__":

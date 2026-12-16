@@ -110,8 +110,17 @@ survive restarts. Current behavior:
   messages never change a decided request.
 - Incoming pending requests are limited to 100 overall and 3 per peer.
   Expired requests are closed. Accepted and denied history is pruned after 30 days.
-- Not implemented: channel-driven candidate discovery, deterministic resolution
-  of simultaneous requests, and authenticated key exchange.
+- Simultaneous requests: when both BBSes have open requests for each other, only
+  the BBS with the lower Ed25519 public key starts the handshake. The other
+  BBS answers only that handshake's first message. When a handshake completes,
+  the BBS expires its other open requests for that peer, so they are not
+  restarted. A duplicate handshake would store different secrets on each side.
+  Live test: both sides stored secret fingerprint `62ba32a0bbc00e1b`.
+- Liveness cost: the higher-key BBS never starts a handshake. If the lower-key
+  BBS is offline or its request was denied or expired, no handshake runs until
+  it sends a new request.
+- Not implemented: channel-driven candidate discovery and authenticated key
+  exchange.
 
 Retries and duplicates must not create additional requests or reverse an
 existing decision. Denials do not change existing trusted sync peers.
@@ -153,8 +162,12 @@ Transport behaviour:
   more times, waiting 300 seconds between attempts. Retry state is in memory,
   so a process restart resets the count. After the last retry it records
   `failed` and stops.
-- A handshake is answered only when an accepted incoming request exists for
-  that peer and request ID.
+- A handshake is answered only when the request ID matches an open request for
+  that peer. An incoming request must be accepted. An outgoing request may be
+  pending or accepted; a pending one is promoted to accepted.
+- Only the lower-key BBS initiates (see the simultaneous-requests rule above).
+  The higher-key BBS answers only the first message of a handshake from the
+  lower-key BBS.
 - Re-pairing after `complete` or `failed` needs a new request: `pi` creates it
   and the peer's administrator must approve it. A request ID with an outcome is
   never reused.

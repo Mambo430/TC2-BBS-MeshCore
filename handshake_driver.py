@@ -8,7 +8,9 @@ from pairing_handshake import (
     KIND_INITIATOR_CONFIRM, KIND_MSG1, KIND_MSG2, KIND_MSG3, KIND_RESPONDER_CONFIRM,
     AckFrame, HandshakeError, IncomingMessage, OutgoingMessage, PairingSession, parse_frame,
 )
-from pairing_store import accepted_incoming_handshake_open, accepted_outgoing_handshakes, record_handshake_outcome
+from pairing_store import (
+    close_competing_requests, handshake_candidates, record_handshake_outcome, responder_handshake_open,
+)
 from sync_store import activate_handshake_peer
 
 
@@ -41,7 +43,8 @@ class HandshakeDriver:
 
     Messages are sent one frame at a time. Each frame must be acknowledged before
     the next one is sent, and every valid incoming frame is acknowledged, including
-    duplicates. A handshake that receives no acknowledgement after
+    duplicates. When both nodes have an open request to each other, only the node with
+    the lower public key starts a handshake; the other node answers. A handshake that receives no acknowledgement after
     HANDSHAKE_MAX_ATTEMPTS sends fails. An initiator then retries the same request
     up to HANDSHAKE_MAX_RESTARTS times, waiting HANDSHAKE_RESTART_SECONDS before each
     retry. Only after the last retry does it record a terminal failure. A completed
@@ -61,8 +64,15 @@ class HandshakeDriver:
     async def tick(self):
         now = self._clock()
         self._prune(now)
-        for request_id, peer in accepted_outgoing_handshakes(self._conn):
-            if request_id in self._handshakes or peer not in self._pinned:
+        busy = {handshake.peer for handshake in self._handshakes.values() if handshake.finished_at is None}
+        seen = set()
+        for request_id, peer in handshake_candidates(self._conn):
+            # Only the first candidate per peer is considered. If it is waiting to retry,
+            # the peer's other requests wait too, so one handshake runs per peer at a time.
+            if peer in seen:
+                continue
+            seen.add(peer)
+            if peer in busy or request_id in self._handshakes or not self._starts_handshake_to(peer):
                 continue
             retry_at, restarts = self._retries.get(request_id, (0, 0))
             if now < retry_at:
@@ -81,6 +91,7 @@ class HandshakeDriver:
             handshake.attempts += 1
             handshake.next_send_at = now + HANDSHAKE_RETRY_SECONDS
             await self._send(handshake.peer, handshake.queue[0].current())
+
 
     async def receive(self, peer, text):
         try:
@@ -115,9 +126,9 @@ class HandshakeDriver:
             del self._handshakes[frame.request_id]
             handshake = None
         if handshake is None:
-            if frame.kind != KIND_MSG1 or peer not in self._pinned:
+            if frame.kind != KIND_MSG1 or not self._accepts_handshake_from(peer):
                 return
-            if not accepted_incoming_handshake_open(self._conn, peer, frame.request_id):
+            if not responder_handshake_open(self._conn, peer, frame.request_id):
                 return
             session = PairingSession(False, frame.request_id, self._local, bytes.fromhex(peer))
             handshake = _Handshake(frame.request_id, peer, session, initiator=False)
@@ -155,6 +166,13 @@ class HandshakeDriver:
         except HandshakeError:
             return True
         return False
+
+    def _starts_handshake_to(self, peer):
+        # Simultaneous requests: the node with the lower public key starts, the other answers.
+        return peer in self._pinned and self._local < bytes.fromhex(peer)
+
+    def _accepts_handshake_from(self, peer):
+        return peer in self._pinned and bytes.fromhex(peer) < self._local
 
     @staticmethod
     def _expected(handshake, kind):
@@ -209,6 +227,9 @@ class HandshakeDriver:
         fingerprint = hashlib.sha256(handshake.secret).hexdigest()[:16]
         if activate_handshake_peer(self._conn, handshake.peer, handshake.secret):
             record_handshake_outcome(self._conn, handshake.peer, handshake.request_id, "complete")
+            # The other open requests for this peer would start a second handshake and
+            # overwrite this secret, so they are closed.
+            close_competing_requests(self._conn, handshake.peer, handshake.request_id)
             logger.info("Pairing handshake %s complete; sync secret fingerprint %s", handshake.request_id[:8], fingerprint)
         else:
             # The peer is configured by hand, so its static secret must not be replaced.

@@ -263,27 +263,64 @@ def receive_status(conn, peer, request_id, status, now=None, poll_seconds=POLL_S
         return True
 
 
-def accepted_outgoing_handshakes(conn):
-    """Return (request_id, peer) for accepted outgoing requests without a handshake outcome."""
+def handshake_candidates(conn):
+    """Return (request_id, peer) for accepted requests in either direction without a handshake outcome.
+
+    Outgoing requests come first, then creation order. Only the node with the lower
+    public key starts a handshake, so this list is the lower node's choice of work.
+    """
     return conn.execute(
         "SELECT r.request_id, r.peer FROM pairing_requests r "
-        "WHERE r.direction='outgoing' AND r.state='accepted' "
+        "WHERE r.state='accepted' "
         "AND NOT EXISTS (SELECT 1 FROM pairing_handshake_outcomes o WHERE o.request_id=r.request_id) "
-        "ORDER BY r.created_at"
+        "ORDER BY r.direction='outgoing' DESC, r.created_at"
     ).fetchall()
 
 
-def accepted_incoming_handshake_open(conn, peer, request_id):
-    """Return True when an accepted incoming request may start a handshake from this peer."""
+def responder_handshake_open(conn, peer, request_id, now=None):
+    """Return True when this node may answer a handshake that the peer started for request_id.
+
+    An incoming request must be accepted. An outgoing request may be pending or accepted:
+    the peer only starts after its own side accepted the request, so the MSG1 is the
+    first proof that the pairing went through. A pending outgoing request is then
+    promoted to accepted.
+    """
     peer = normalize_public_key(peer)
     _validate_request_id(request_id)
+    now = time.time() if now is None else now
     row = conn.execute(
-        "SELECT 1 FROM pairing_requests r "
-        "WHERE r.request_id=? AND r.peer=? AND r.direction='incoming' AND r.state='accepted' "
+        "SELECT r.direction, r.state FROM pairing_requests r "
+        "WHERE r.request_id=? AND r.peer=? "
         "AND NOT EXISTS (SELECT 1 FROM pairing_handshake_outcomes o WHERE o.request_id=r.request_id)",
         (request_id, peer),
     ).fetchone()
-    return row is not None
+    if row is None:
+        return False
+    direction, state = row
+    if direction == "incoming":
+        return state == "accepted"
+    if state not in ("pending", "accepted"):
+        return False
+    if state == "pending":
+        with conn:
+            conn.execute(
+                "UPDATE pairing_requests SET state='accepted', responded_at=?, closed_at=?, next_action_at=0 "
+                "WHERE request_id=? AND state='pending'",
+                (now, now, request_id),
+            )
+    return True
+
+
+def close_competing_requests(conn, peer, request_id, now=None):
+    """Expire every other open request for a peer after one of them completed a handshake."""
+    peer = normalize_public_key(peer)
+    now = time.time() if now is None else now
+    with conn:
+        conn.execute(
+            "UPDATE pairing_requests SET state='expired', closed_at=?, next_action_at=0 "
+            "WHERE peer=? AND request_id<>? AND state IN ('pending', 'accepted')",
+            (now, peer, request_id),
+        )
 
 
 def close_open_requests_for_peer(conn, peer, now=None):

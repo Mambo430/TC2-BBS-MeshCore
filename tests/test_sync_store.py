@@ -6,7 +6,7 @@ import db_operations
 from discovery_protocol import PairingStatus
 from pairing_admin import admin_command_reply
 from pairing_store import (
-    accepted_outgoing_handshakes, create_outgoing_request, receive_status,
+    create_outgoing_request, handshake_candidates, receive_status,
 )
 from sync_protocol import MAX_MESSAGE_BYTES, data_frames, parse_frame
 from sync_store import (
@@ -60,10 +60,10 @@ class SyncStoreTests(unittest.TestCase):
         request_id = "a1" * 16
         create_outgoing_request(self.a, dave, request_id)
         receive_status(self.a, dave, request_id, PairingStatus.ACCEPTED)
-        self.assertEqual(accepted_outgoing_handshakes(self.a), [(request_id, dave)])
+        self.assertEqual(handshake_candidates(self.a), [(request_id, dave)])
         activate_handshake_peer(self.a, dave, SECRET)
         admin_command_reply(self.a, f"pv {dave[:8]}", [])
-        self.assertEqual(accepted_outgoing_handshakes(self.a), [])
+        self.assertEqual(handshake_candidates(self.a), [])
 
     def test_revocation_closes_pending_request_even_without_secret(self):
         dave = "12" * 32
@@ -72,7 +72,7 @@ class SyncStoreTests(unittest.TestCase):
         self.assertIn("closed", admin_command_reply(self.a, f"pv {dave[:8]}", []))
         self.assertEqual(self.a.execute(
             "SELECT state FROM pairing_requests WHERE request_id=?", (request_id,)).fetchone()[0], "expired")
-        self.assertEqual(accepted_outgoing_handshakes(self.a), [])
+        self.assertEqual(handshake_candidates(self.a), [])
 
     def tearDown(self):
         self.a.close()
