@@ -454,6 +454,11 @@ class MeshCoreTransport:
                         logger.warning("Administrator reply was not acknowledged by the companion")
                         break
                 return contacts
+        if sender_id in self.pairing_peers:
+            # Pinned BBS peers exchange protocol frames only. Their plain-text replies, such as
+            # admin command output, must not reach the menu, or two BBS nodes answer each other forever.
+            logger.info("Ignoring plain-text message from pinned BBS peer %s", sender_id[:12])
+            return contacts
         interface = BBSInterface(contacts, self.allowed_nodes, self.announcement_channel)
         state = get_user_state(sender_id)
         if text.strip().lower() == "ping" and (not state or state['command'] in ('MAIN_MENU', 'MENU')):

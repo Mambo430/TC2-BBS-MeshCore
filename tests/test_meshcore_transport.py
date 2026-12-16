@@ -417,6 +417,14 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             "SELECT peer, direction FROM pairing_requests"
         ).fetchall(), [(BOB, "outgoing")])
 
+    async def test_pinned_peer_plain_text_gets_no_menu_reply(self):
+        radio = FakeRadio({ALICE: contact(ALICE, "Alice"), BOB: contact(BOB, "Bob")})
+        transport = MeshCoreTransport("/dev/fake", discovery_enabled=True,
+                                      admin_keys=[ALICE], pairing_peers=[BOB])
+        await transport.handle_message(radio, radio.contacts, direct(BOB, "Pairing request sent"))
+        self.assertEqual(radio.sent, [])
+        self.assertEqual(db_operations.get_mail(BOB), [])
+
     async def test_bare_quick_command_reports_usage(self):
         radio = FakeRadio({ALICE: contact(ALICE)})
         transport = MeshCoreTransport("/dev/fake")

@@ -137,6 +137,8 @@ companion slot if needed. Pairing is manual and limited to pinned peers:
   pairing requests are accepted without an administrator's reply, including
   re-pairing after a revocation. It must be a subset of `pairing_peers`. Every
   other request still waits for `pa` or `pd`.
+- Plain-text DMs from a pinned peer get no menu reply. BBS nodes exchange protocol
+  frames only, so two BBS nodes cannot answer each other's admin output in a loop.
 - `admin_keys` lists administrators who may send these DMs to the BBS:
   `pr` lists pending incoming requests, `ps` shows open requests and sync peers
   (`sync handshake` or `sync manual`), `pa <id>` or `pd <id>` accepts or denies
