@@ -20,8 +20,14 @@ bulletins, a channel directory, fortunes, and these quick commands:
 
 Replies are split into at most 120 UTF-8 bytes per message and sent in order
 with acknowledgment-aware retries. If delivery fails, remaining parts of that
-response are not sent; the failure is logged. This limit is conservative and
-still requires verification on the selected firmware.
+response are not sent; the failure is logged. This limit is conservative.
+
+Known limitations of reply delivery:
+
+- Single-part replies were verified over RF with a companion radio. Multi-part
+  delivery to a receiver that was not pinned has not been verified over RF.
+- Airtime and end-to-end timing are not measured. The log records only that each
+  part was acknowledged.
 Unknown or ambiguous sender prefixes are rejected.
 Recently repeated incoming messages are suppressed in memory for five minutes;
 this cache does not survive a service restart.
