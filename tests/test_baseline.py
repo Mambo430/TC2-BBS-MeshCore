@@ -1,8 +1,10 @@
 import configparser
+import os
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -267,6 +269,18 @@ class DatabaseBaselineTests(unittest.TestCase):
             db_operations.initialize_database()
             db_operations.add_bulletin("Urgent", "Alice", "News", "Hello", [], None)
             self.assertEqual(len(db_operations.get_bulletins("Urgent")), 1)
+
+    def test_new_database_file_is_owner_only_and_umask_is_restored(self):
+        with tempfile.TemporaryDirectory() as directory:
+            previous_umask = os.umask(0o022)
+            self.addCleanup(os.umask, previous_umask)
+            path = Path(directory) / "bulletins.db"
+            with patch.object(db_operations, "DATABASE_PATH", str(path)), \
+                    patch.object(db_operations, "thread_local", threading.local()) as local:
+                db_operations.get_db_connection().execute("CREATE TABLE probe (x)")
+                local.connection.close()
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(os.umask(0o022), 0o022)
 
     def test_js8call_urgent_message_is_stored_without_channel_announcement(self):
         with tempfile.TemporaryDirectory() as directory:

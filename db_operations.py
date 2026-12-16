@@ -15,7 +15,13 @@ thread_local = threading.local()
 
 def get_db_connection():
     if not hasattr(thread_local, 'connection'):
-        thread_local.connection = sqlite3.connect(DATABASE_PATH)
+        # Create a new database file as owner-only so secrets are never world-readable,
+        # even briefly before restrict_database_permissions() runs.
+        previous_umask = os.umask(0o077)
+        try:
+            thread_local.connection = sqlite3.connect(DATABASE_PATH)
+        finally:
+            os.umask(previous_umask)
     return thread_local.connection
 
 def initialize_database():
