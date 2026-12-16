@@ -31,11 +31,30 @@ from utils import get_user_state, send_message, update_user_state
 
 logger = logging.getLogger(__name__)
 CONNECTION_REPLY = "TC2-BBS MeshCore connection OK."
+PUBLIC_CHANNEL_NAME = "Public"
+PUBLIC_REPLY = 'BBS-MeshCore is online. Send a DM to this node with "help" for command menu.'
 MAX_DM_BYTES = 120
 RECEIVED_CACHE_SECONDS = 300
 RECEIVED_CACHE_SIZE = 4096
 SYNC_ACK_INTERVAL = 30
 SYNC_POLL_SECONDS = 1
+
+
+def is_bbs_query(text):
+    """Return True for a channel message whose body is "BBS?", ignoring case and the "Name: " prefix."""
+    body = text.split(": ", 1)[1] if ": " in text else text
+    return body.strip().casefold() == "bbs?"
+
+
+async def public_channel_is_public(radio, index):
+    result = await radio.commands.get_channel(index)
+    if result is None or result.type != EventType.CHANNEL_INFO:
+        logger.error("Unable to read companion channel %s for the BBS? responder", index)
+        return False
+    if result.payload.get("channel_name") != PUBLIC_CHANNEL_NAME:
+        logger.error("Companion channel %s is not %r; the BBS? responder stays off", index, PUBLIC_CHANNEL_NAME)
+        return False
+    return True
 
 
 def split_message(text):
@@ -132,8 +151,14 @@ async def ensure_discovery_channel(radio):
 class MeshCoreTransport:
     def __init__(self, port, allowed_nodes=(), announcement_channel=None, sync_peers=None, discovery_enabled=False,
                  admin_keys=(), pairing_peers=(), auto_accept_keys=(), retry_seconds=RETRY_SECONDS,
-                 poll_seconds=POLL_SECONDS):
+                 poll_seconds=POLL_SECONDS, public_channel=None, public_cooldown_seconds=3600,
+                 public_flood_advert=True):
         self.port = port
+        self.public_channel = public_channel
+        self.public_cooldown_seconds = public_cooldown_seconds
+        self.public_flood_advert = public_flood_advert
+        self.public_channel_ready = False
+        self.public_last_reply = None
         self.allowed_nodes = allowed_nodes
         self.announcement_channel = announcement_channel
         self.sync_peers = sync_peers or {}
@@ -207,6 +232,7 @@ class MeshCoreTransport:
             radio.subscribe(event_type, events.put_nowait)
             for event_type in (
                 EventType.CONTACT_MSG_RECV,
+                EventType.CHANNEL_MSG_RECV,
                 EventType.MESSAGES_WAITING,
                 EventType.DISCONNECTED,
             )
@@ -219,6 +245,11 @@ class MeshCoreTransport:
                     logger.info("Discovery channel #bbs-sync is available at index %s", self.discovery_channel)
                 except MeshCoreError as error:
                     logger.error("Discovery channel setup failed: %s; BBS remains available", error)
+            self.public_channel_ready = False
+            if self.public_channel is not None:
+                self.public_channel_ready = await public_channel_is_public(radio, self.public_channel)
+                if self.public_channel_ready:
+                    logger.info("BBS? responder is listening on the Public channel at index %s", self.public_channel)
             if self.sync_secrets() or self.discovery_enabled:
                 try:
                     self.local_public_key = normalize_public_key(radio.self_info.get("public_key"))
@@ -248,6 +279,8 @@ class MeshCoreTransport:
                     await self.fetch_messages(radio)
                 elif event is not None and event.type == EventType.CONTACT_MSG_RECV:
                     contacts = await self.handle_message(radio, contacts, event)
+                elif event is not None and event.type == EventType.CHANNEL_MSG_RECV:
+                    await self.handle_channel_message(radio, event)
                 if secrets:
                     contacts = await self.send_pending(radio, contacts, secrets)
                 if self.discovery_enabled:
@@ -415,6 +448,28 @@ class MeshCoreTransport:
                     self.sync_acks.popitem(last=False)
         except (ProtocolError, SyncError, sqlite3.Error) as error:
             logger.warning("Rejected sync frame: %s", error)
+
+    async def handle_channel_message(self, radio, event):
+        """Answer "BBS?" on the Public channel with an advert and a short reply, at most once per cooldown."""
+        if not self.public_channel_ready or event.payload.get("channel_idx") != self.public_channel:
+            return
+        text = event.payload.get("text")
+        if not isinstance(text, str) or not is_bbs_query(text):
+            return
+        now = time.monotonic()
+        if self.public_last_reply is not None and now - self.public_last_reply < self.public_cooldown_seconds:
+            logger.info("Ignoring BBS? query during the reply cooldown")
+            return
+        self.public_last_reply = now
+        if self.public_flood_advert:
+            result = await radio.commands.send_advert(flood=True)
+            if result is None or result.type != EventType.OK:
+                logger.error("Flood advert for the BBS? reply failed")
+        result = await radio.commands.send_chan_msg(self.public_channel, PUBLIC_REPLY)
+        if result is None or result.type != EventType.OK:
+            logger.error("BBS? reply was not sent to the Public channel")
+        else:
+            logger.info("Answered BBS? on the Public channel")
 
     async def handle_message(self, radio, contacts, event):
         payload = event.payload

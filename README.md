@@ -27,7 +27,8 @@ Recently repeated incoming messages are suppressed in memory for five minutes;
 this cache does not survive a service restart.
 
 The service drains the companion's pending message queue, including channel
-messages, but does not process channel messages. The companion provides a
+messages. Channel messages are acted on only by the optional `[public]` responder
+below. The companion provides a
 six-byte sender prefix; resolving it against contacts is not by itself
 cryptographic proof of identity.
 
@@ -43,6 +44,24 @@ An empty urgent-board allow list allows all contacts. An optional
 urgent-bulletin notice on that companion channel index. The notice omits the
 bulletin's contents, and channel delivery is not acknowledged. Channel
 announcements have not yet been validated on hardware.
+
+Optional `[public]` responder (disabled by default):
+
+```ini
+[public]
+enabled = true
+channel_index = 0
+cooldown_seconds = 3600
+flood_advert = true
+```
+
+When enabled, a channel message whose text is `BBS?` (case-insensitive, ignoring
+the sender-name prefix) on `channel_index` sends a flood advert and a short
+reply on that channel. The service verifies on startup that the companion channel
+is named `Public`; otherwise the responder stays off. Replies are rate-limited to
+one per `cooldown_seconds` (minimum 60) and no other channel messages are acted
+on. The sender-name prefix on channel text is assumed from the MeshCore companion
+protocol and still needs confirmation on the selected firmware.
 
 Mail is stored on the BBS host and is accessible to its operator. Directory
 entries, including any keys or URLs submitted, are visible to BBS users.

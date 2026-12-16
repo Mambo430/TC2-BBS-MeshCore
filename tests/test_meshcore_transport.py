@@ -12,8 +12,8 @@ import command_handlers
 import db_operations
 from discovery_protocol import DISCOVERY_CHANNEL, pairing_request_frame
 from meshcore_transport import (
-    CONNECTION_REPLY, MAX_DM_BYTES, MeshCoreError, MeshCoreTransport,
-    ensure_discovery_channel, split_message,
+    CONNECTION_REPLY, MAX_DM_BYTES, PUBLIC_REPLY, MeshCoreError, MeshCoreTransport,
+    ensure_discovery_channel, is_bbs_query, split_message,
 )
 from utils import user_states
 
@@ -146,6 +146,48 @@ class DiscoveryChannelTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(MeshCoreError, "read"):
             await ensure_discovery_channel(radio)
         radio.set_channel.assert_not_awaited()
+
+
+class PublicResponderTests(unittest.IsolatedAsyncioTestCase):
+    def make_radio(self):
+        radio = FakeRadio({})
+        radio.send_advert = AsyncMock(return_value=Event(EventType.OK, {}))
+        return radio
+
+    def channel_event(self, text, channel_idx=0):
+        return Event(EventType.CHANNEL_MSG_RECV, {"channel_idx": channel_idx, "text": text, "txt_type": 0})
+
+    def test_matches_bbs_query_ignoring_case_and_sender_name(self):
+        for text in ("BBS?", "bbs?", "  Bbs?  ", "Alice: BBS?", "Alice: bbs?"):
+            with self.subTest(text=text):
+                self.assertTrue(is_bbs_query(text))
+        for text in ("BBS", "BBS? please", "Alice: hi", "a: b: BBS?", "BBS?!"):
+            with self.subTest(text=text):
+                self.assertFalse(is_bbs_query(text))
+
+    async def test_advert_and_reply_are_sent_once_per_cooldown(self):
+        transport = MeshCoreTransport("/dev/fake", public_channel=0, public_cooldown_seconds=3600)
+        transport.public_channel_ready = True
+        radio = self.make_radio()
+        with patch("meshcore_transport.time.monotonic", side_effect=[1000.0, 1100.0, 5000.0]):
+            await transport.handle_channel_message(radio, self.channel_event("Alice: BBS?"))
+            await transport.handle_channel_message(radio, self.channel_event("BBS?"))
+            await transport.handle_channel_message(radio, self.channel_event("BBS?"))
+        radio.send_advert.assert_awaited_with(flood=True)
+        self.assertEqual(radio.send_advert.await_count, 2)
+        self.assertEqual(radio.channel_sent, [(0, PUBLIC_REPLY)] * 2)
+
+    async def test_other_channel_or_unverified_channel_gets_no_reply(self):
+        radio = self.make_radio()
+        transport = MeshCoreTransport("/dev/fake", public_channel=0)
+        transport.public_channel_ready = True
+        await transport.handle_channel_message(radio, self.channel_event("BBS?", channel_idx=1))
+        transport.public_channel_ready = False
+        await transport.handle_channel_message(radio, self.channel_event("BBS?"))
+        disabled = MeshCoreTransport("/dev/fake")
+        await disabled.handle_channel_message(radio, self.channel_event("BBS?"))
+        self.assertEqual(radio.channel_sent, [])
+        radio.send_advert.assert_not_awaited()
 
 
 class TransportTests(unittest.IsolatedAsyncioTestCase):

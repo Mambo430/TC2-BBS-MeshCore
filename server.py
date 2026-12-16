@@ -82,6 +82,9 @@ def main():
             auto_accept_keys=system_config['auto_accept_keys'],
             retry_seconds=system_config['retry_seconds'],
             poll_seconds=system_config['poll_seconds'],
+            public_channel=system_config['public_channel'],
+            public_cooldown_seconds=system_config['public_cooldown_seconds'],
+            public_flood_advert=system_config['public_flood_advert'],
         )))
     except (KeyboardInterrupt, asyncio.CancelledError):
         logging.info("Shutting down the server...")

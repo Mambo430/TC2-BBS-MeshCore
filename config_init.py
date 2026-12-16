@@ -150,6 +150,14 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
     for option, value in (('retry_seconds', retry_seconds), ('poll_seconds', poll_seconds)):
         if value < 60:
             raise ValueError(f"[discovery] {option} must be at least 60 seconds")
+    public_enabled = config.getboolean('public', 'enabled', fallback=False)
+    public_channel = config.getint('public', 'channel_index', fallback=0)
+    if not 0 <= public_channel <= 255:
+        raise ValueError("[public] channel_index must be between 0 and 255")
+    public_cooldown_seconds = config.getint('public', 'cooldown_seconds', fallback=3600)
+    if public_cooldown_seconds < 60:
+        raise ValueError("[public] cooldown_seconds must be at least 60 seconds")
+    public_flood_advert = config.getboolean('public', 'flood_advert', fallback=True)
 
     return {
         'config': config,
@@ -166,4 +174,7 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
         'auto_accept_keys': auto_accept_keys,
         'retry_seconds': retry_seconds,
         'poll_seconds': poll_seconds,
+        'public_channel': public_channel if public_enabled else None,
+        'public_cooldown_seconds': public_cooldown_seconds,
+        'public_flood_advert': public_flood_advert,
     }
