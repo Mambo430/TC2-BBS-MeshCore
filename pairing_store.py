@@ -276,6 +276,20 @@ def accepted_incoming_handshake_open(conn, peer, request_id):
     return row is not None
 
 
+def close_open_requests_for_peer(conn, peer, now=None):
+    """Close every open request for a peer so a later handshake needs a new approval."""
+    peer = normalize_public_key(peer)
+    now = time.time() if now is None else now
+    with conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO pairing_handshake_outcomes (request_id, peer, state, updated_at) "
+            "SELECT r.request_id, r.peer, 'failed', ? FROM pairing_requests r "
+            "WHERE r.peer=? AND r.state IN ('pending', 'accepted') "
+            "AND NOT EXISTS (SELECT 1 FROM pairing_handshake_outcomes o WHERE o.request_id=r.request_id)",
+            (now, peer),
+        )
+
+
 def record_handshake_outcome(conn, peer, request_id, state, now=None):
     """Persist a terminal handshake outcome so that a completed or failed handshake never restarts."""
     if state not in ("complete", "failed"):

@@ -138,7 +138,8 @@ companion slot if needed. Pairing is manual and limited to pinned peers:
   one, `pi <key prefix>` starts an outgoing request to a pinned peer, and
   `pv <key prefix>` revokes a handshake-paired peer's sync secret and stops sync
   with it. IDs and key prefixes must match exactly one entry (at least 8 hex
-  characters). Manually configured peers are not affected by `pv`.
+  characters). Manually configured peers are not affected by `pv`. Open requests
+  for that peer are closed, so re-pairing needs a new approved request.
 - A decision is delivered to the peer on its next poll, which runs every 6 hours.
   Acceptance is the remote peer's report and never activates sync.
 

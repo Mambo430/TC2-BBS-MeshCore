@@ -3,7 +3,11 @@ import unittest
 from unittest.mock import patch
 
 import db_operations
+from discovery_protocol import PairingStatus
 from pairing_admin import admin_command_reply
+from pairing_store import (
+    accepted_outgoing_handshakes, create_outgoing_request, receive_status,
+)
 from sync_protocol import MAX_MESSAGE_BYTES, data_frames, parse_frame
 from sync_store import (
     SyncError, acknowledge, activate_handshake_peer, configure_peers, load_handshake_secrets,
@@ -50,6 +54,16 @@ class SyncStoreTests(unittest.TestCase):
         self.assertEqual(load_handshake_secrets(self.a), {})
         self.assertNotIn(dave, [row[0] for row in self.a.execute("SELECT peer FROM sync_peers")])
         self.assertFalse(revoke_handshake_peer(self.a, BOB))
+
+    def test_revocation_closes_open_pairing_requests_for_that_peer(self):
+        dave = "12" * 32
+        request_id = "a1" * 16
+        create_outgoing_request(self.a, dave, request_id)
+        receive_status(self.a, dave, request_id, PairingStatus.ACCEPTED)
+        self.assertEqual(accepted_outgoing_handshakes(self.a), [(request_id, dave)])
+        activate_handshake_peer(self.a, dave, SECRET)
+        admin_command_reply(self.a, f"pv {dave[:8]}", [])
+        self.assertEqual(accepted_outgoing_handshakes(self.a), [])
 
     def tearDown(self):
         self.a.close()

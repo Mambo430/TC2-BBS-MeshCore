@@ -1,7 +1,8 @@
 import re
 
 from pairing_store import (
-    create_outgoing_request, decide_incoming_request, list_pending_incoming, new_request_id,
+    close_open_requests_for_peer, create_outgoing_request, decide_incoming_request,
+    list_pending_incoming, new_request_id,
 )
 from sync_store import load_handshake_secrets, revoke_handshake_peer
 
@@ -67,4 +68,5 @@ def _revoke(conn, prefix):
     if len(matches) != 1:
         return "No unique handshake-paired peer matches that key prefix"
     revoke_handshake_peer(conn, matches[0])
+    close_open_requests_for_peer(conn, matches[0])
     return f"Sync revoked for {matches[0][:12]}"
