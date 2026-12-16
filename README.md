@@ -2,8 +2,8 @@
 
 **Work in progress:** single-server BBS workflows are implemented. Live tests
 with one MeshCore user confirmed bulletin posting and reading, self-mail,
-multi-part Unicode replies, queued messages, and USB reconnection. Multi-user
-behavior still needs live validation.
+queued messages, and USB reconnection. Multi-part reply delivery is limited as
+described below. Multi-user behavior still needs live validation.
 
 ## Using the BBS
 
@@ -28,6 +28,7 @@ Known limitations of reply delivery:
   delivery to a receiver that was not pinned has not been verified over RF.
 - Airtime and end-to-end timing are not measured. The log records only that each
   part was acknowledged.
+
 Unknown or ambiguous sender prefixes are rejected.
 Recently repeated incoming messages are suppressed in memory for five minutes;
 this cache does not survive a service restart.
@@ -326,8 +327,10 @@ GitHub Actions runs the offline tests on Python 3.11 and in the built image.
 CI cannot validate firmware, serial permissions, radio delivery, or airtime.
 
 In one hardware test a submitted multiword bulletin was stored with only its
-first word, although the full text was reported as sent. A controlled repeat
-was received and synchronized intact; the first result remains unexplained.
+first word, although the full text was reported as sent. Later controlled
+repeats were stored intact, including a multiword bulletin sent with the
+`PB,,General,,subject,,hello big wide world` command. The first result remains
+unexplained.
 Verify posted content until this can be reproduced and resolved.
 
 Before calling a release hardware-validated, record the date, BBS revision,
