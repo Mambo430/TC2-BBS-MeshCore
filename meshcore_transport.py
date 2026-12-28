@@ -32,7 +32,7 @@ from utils import get_user_state, send_message, update_user_state
 logger = logging.getLogger(__name__)
 CONNECTION_REPLY = "TC2-BBS MeshCore connection OK."
 PUBLIC_CHANNEL_NAME = "Public"
-PUBLIC_REPLY = 'BBS-MeshCore is online. Send a DM to this node with "help" for command menu.'
+PUBLIC_REPLY = 'BBS-MeshCore is online. Send a Flood Advert and DM to this node with "help" for command menu.'
 AUTO_ADD_OVERWRITE_OLDEST = 0x01
 AUTO_ADD_CHAT = 0x02
 MAX_DM_BYTES = 120
