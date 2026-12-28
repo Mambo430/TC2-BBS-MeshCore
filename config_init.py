@@ -140,6 +140,7 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
     port = config['interface'].get('port', None)
     host = config['interface'].get('host', None)
     tcp_port = config.getint('interface', 'tcp_port', fallback=None)
+    auto_add_companions = config.getboolean('interface', 'auto_add_companions', fallback=True)
 
     def read_keys(section, option):
         value = config.get(section, option, fallback='').strip()
@@ -209,6 +210,7 @@ def initialize_config(config_file: str = None) -> dict[str, Any]:
         'port': port,
         'host': host,
         'tcp_port': tcp_port,
+        'auto_add_companions': auto_add_companions,
         'bbs_nodes': bbs_nodes,
         'sync_enabled': sync_enabled,
         'sync_peers': sync_peers,

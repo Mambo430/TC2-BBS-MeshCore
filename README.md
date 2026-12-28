@@ -6,9 +6,11 @@ companion radios. Known limitations of reply delivery are described below.
 
 ## Using the BBS
 
-Connect a radio running MeshCore serial companion firmware to the BBS host and
-add the sending device to its contacts. Send `help` in a direct message from a
-second MeshCore device to open the menu, or `ping` to check connectivity.
+Connect a radio running MeshCore companion firmware to the BBS host. By
+default the BBS enables automatic addition of chat companions when it connects;
+the sending device must advertise and be added to the BBS companion's contacts.
+Send `help` in a direct message from a second MeshCore device to open the menu,
+or `ping` to check connectivity.
 The BBS supports menus, mail,
 bulletins, a channel directory, fortunes, and these quick commands:
 
@@ -34,6 +36,17 @@ Known limitations of reply delivery:
 Unknown or ambiguous sender prefixes are rejected.
 Recently repeated incoming messages are suppressed in memory for five minutes;
 this cache does not survive a service restart.
+
+On each connection, the BBS enables chat-companion auto-add and overwrite-oldest
+on the radio, preserving other contact-type flags and the hop limit. If the
+radio already adds all contact types, that mode is retained. When the contact
+table is full, auto-add can replace the oldest non-favorite contact. These
+settings persist on the radio; setting `[interface] auto_add_companions = false`
+stops the BBS from changing them but does not undo a previous change. The option
+defaults to true, including for existing configurations. Send a fresh advert
+after enabling it. Unsupported firmware or configuration failures are logged;
+the BBS continues to run, but senders may need to be added manually. Discovery
+of a contact does not establish trust.
 
 The service drains the companion's pending message queue, including channel
 messages. Channel messages are acted on only by the optional `[public]` responder

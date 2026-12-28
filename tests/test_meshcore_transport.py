@@ -13,7 +13,7 @@ import db_operations
 from discovery_protocol import DISCOVERY_CHANNEL, pairing_request_frame
 from meshcore_transport import (
     CONNECTION_REPLY, MAX_DM_BYTES, PUBLIC_REPLY, MeshCoreError, MeshCoreTransport,
-    ensure_discovery_channel, is_bbs_query, split_message,
+    ensure_companion_auto_add, ensure_discovery_channel, is_bbs_query, split_message,
 )
 from utils import user_states
 
@@ -41,7 +41,9 @@ class FakeRadio:
         self.sent = []
         self.channel_sent = []
         self.commands = self
-        self.self_info = {"public_key": SELF}
+        self.self_info = {"public_key": SELF, "manual_add_contacts": False}
+        self.get_autoadd_config = AsyncMock(return_value=Event(EventType.AUTOADD_CONFIG, {"config": 3}))
+        self.set_autoadd_config = AsyncMock(return_value=Event(EventType.OK, {}))
         self.get_contacts_count = 0
         self.device_query_reply = Event(EventType.DEVICE_INFO, {})
         self.disconnect = AsyncMock()
@@ -110,6 +112,56 @@ class ChannelRadio:
             "channel_secret": hashlib.sha256(name.encode("utf-8")).digest()[:16],
         }
         return Event(EventType.OK, {})
+
+
+class CompanionAutoAddTests(unittest.IsolatedAsyncioTestCase):
+    def make_radio(self, config=1, manual=True):
+        radio = FakeRadio({})
+        radio.self_info["manual_add_contacts"] = manual
+        radio.get_autoadd_config = AsyncMock(side_effect=[
+            Event(EventType.AUTOADD_CONFIG, {"config": config, "max_hops": 4}),
+            Event(EventType.AUTOADD_CONFIG, {"config": config | 1 | (2 if manual else 0), "max_hops": 4}),
+        ])
+        radio.set_autoadd_config = AsyncMock(return_value=Event(EventType.OK, {}))
+        return radio
+
+    async def test_enables_missing_settings_without_changing_other_flags_or_hop_limit(self):
+        for manual, config, expected in (
+            (True, 0x14, 0x17),
+            (True, 0x15, 0x17),
+            (True, 0x16, 0x17),
+            (False, 0x14, 0x15),
+            (False, 0x16, 0x17),
+        ):
+            with self.subTest(manual=manual, config=config):
+                radio = self.make_radio(config=config, manual=manual)
+                await ensure_companion_auto_add(radio)
+                radio.set_autoadd_config.assert_awaited_once_with(expected)
+                self.assertEqual(radio.get_autoadd_config.await_count, 2)
+
+    async def test_does_not_write_if_both_settings_are_already_enabled(self):
+        for manual, config in ((True, 3), (False, 1)):
+            with self.subTest(manual=manual):
+                radio = self.make_radio(config=config, manual=manual)
+                await ensure_companion_auto_add(radio)
+                radio.get_autoadd_config.assert_awaited_once()
+                radio.set_autoadd_config.assert_not_awaited()
+
+    async def test_reports_failed_read_write_or_verification(self):
+        for stage in ("read", "write", "verify"):
+            with self.subTest(stage=stage):
+                radio = self.make_radio()
+                if stage == "read":
+                    radio.get_autoadd_config.side_effect = [Event(EventType.ERROR, {})]
+                elif stage == "write":
+                    radio.set_autoadd_config.return_value = Event(EventType.ERROR, {})
+                else:
+                    radio.get_autoadd_config.side_effect = [
+                        Event(EventType.AUTOADD_CONFIG, {"config": 1}),
+                        Event(EventType.AUTOADD_CONFIG, {"config": 1}),
+                    ]
+                with self.assertRaises(MeshCoreError):
+                    await ensure_companion_auto_add(radio)
 
 
 class DiscoveryChannelTests(unittest.IsolatedAsyncioTestCase):
@@ -258,6 +310,27 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_until(lambda: radio.sent)
         self.assertEqual(radio.sent[0][0], ALICE)
 
+    async def test_auto_add_runs_on_each_session_and_can_be_disabled(self):
+        radio = FakeRadio({})
+        with patch("meshcore_transport.ensure_companion_auto_add", new_callable=AsyncMock) as ensure:
+            await self.start_session(radio)
+            await self.wait_until(lambda: ensure.await_count == 1)
+            await self.start_session(FakeRadio({}))
+            await self.wait_until(lambda: ensure.await_count == 2)
+            task = asyncio.create_task(MeshCoreTransport("/dev/fake", auto_add_companions=False).run_session(
+                FakeRadio({})))
+            self.addAsyncCleanup(self.stop_session, task)
+            await asyncio.sleep(0.01)
+            self.assertEqual(ensure.await_count, 2)
+
+    async def test_auto_add_failure_is_logged_and_session_continues(self):
+        radio = FakeRadio({ALICE: contact(ALICE)}, [direct(ALICE)])
+        with patch("meshcore_transport.ensure_companion_auto_add", new=AsyncMock(side_effect=MeshCoreError("test"))):
+            with self.assertLogs("meshcore_transport", level="ERROR") as logs:
+                await self.start_session(radio)
+                await self.wait_until(lambda: radio.sent)
+        self.assertIn("auto-add setup failed", "\n".join(logs.output))
+
     async def test_ambiguous_and_unknown_prefix_do_not_send(self):
         collision = ALICE[:12] + "33" * 26
         radio = FakeRadio(
@@ -283,7 +356,8 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
         with patch("meshcore_transport.HEARTBEAT_SECONDS", 0.01):
             _, task = await self.start_session(radio)
             await asyncio.sleep(0.1)
-        self.assertFalse(task.done())
+            self.assertFalse(task.done())
+            await self.stop_session(task)
 
     async def test_disconnect_ends_session_and_unsubscribes(self):
         radio = FakeRadio({})

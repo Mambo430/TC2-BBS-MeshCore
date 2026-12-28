@@ -86,6 +86,7 @@ def main():
             public_flood_advert=system_config['public_flood_advert'],
             tcp_host=system_config['host'] if system_config['interface_type'] == 'tcp' else None,
             tcp_port=system_config['tcp_port'] if system_config['interface_type'] == 'tcp' else None,
+            auto_add_companions=system_config['auto_add_companions'],
         )))
     except (KeyboardInterrupt, asyncio.CancelledError):
         logging.info("Shutting down the server...")

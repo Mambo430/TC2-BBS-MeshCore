@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 CONNECTION_REPLY = "TC2-BBS MeshCore connection OK."
 PUBLIC_CHANNEL_NAME = "Public"
 PUBLIC_REPLY = 'BBS-MeshCore is online. Send a DM to this node with "help" for command menu.'
+AUTO_ADD_OVERWRITE_OLDEST = 0x01
+AUTO_ADD_CHAT = 0x02
 MAX_DM_BYTES = 120
 RECEIVED_CACHE_SECONDS = 300
 RECEIVED_CACHE_SIZE = 4096
@@ -108,6 +110,29 @@ class MeshCoreError(Exception):
     pass
 
 
+async def ensure_companion_auto_add(radio):
+    manual = radio.self_info.get("manual_add_contacts")
+    if not isinstance(manual, bool):
+        raise MeshCoreError("Companion did not report its contact-add mode")
+    result = await radio.commands.get_autoadd_config()
+    if result is None or result.type != EventType.AUTOADD_CONFIG:
+        raise MeshCoreError("Unable to read companion auto-add settings")
+    config = result.payload.get("config")
+    if type(config) is not int or not 0 <= config <= 255:
+        raise MeshCoreError("Companion returned invalid auto-add settings")
+    required = AUTO_ADD_OVERWRITE_OLDEST | (AUTO_ADD_CHAT if manual else 0)
+    expected = config | required
+    if config == expected:
+        return
+    result = await radio.commands.set_autoadd_config(expected)
+    if result is None or result.type != EventType.OK:
+        raise MeshCoreError("Unable to enable companion auto-add and overwrite")
+    result = await radio.commands.get_autoadd_config()
+    if (result is None or result.type != EventType.AUTOADD_CONFIG
+            or result.payload.get("config") != expected):
+        raise MeshCoreError("Unable to verify companion auto-add settings")
+
+
 async def ensure_discovery_channel(radio):
     info = await radio.commands.send_device_query()
     if info is None or info.type != EventType.DEVICE_INFO:
@@ -156,10 +181,11 @@ class MeshCoreTransport:
     def __init__(self, port, allowed_nodes=(), announcement_channel=None, sync_peers=None, discovery_enabled=False,
                  admin_keys=(), pairing_peers=(), auto_accept_keys=(), retry_seconds=RETRY_SECONDS,
                  poll_seconds=POLL_SECONDS, public_channel=None, public_cooldown_seconds=3600,
-                 public_flood_advert=True, tcp_host=None, tcp_port=None):
+                 public_flood_advert=True, tcp_host=None, tcp_port=None, auto_add_companions=True):
         self.port = port
         self.tcp_host = tcp_host
         self.tcp_port = tcp_port
+        self.auto_add_companions = auto_add_companions
         self.public_channel = public_channel
         self.public_cooldown_seconds = public_cooldown_seconds
         self.public_flood_advert = public_flood_advert
@@ -250,6 +276,12 @@ class MeshCoreTransport:
             )
         ]
         try:
+            if self.auto_add_companions:
+                try:
+                    await ensure_companion_auto_add(radio)
+                    logger.info("Companion auto-add and overwrite-oldest are enabled")
+                except MeshCoreError as error:
+                    logger.error("Companion auto-add setup failed: %s; BBS remains available", error)
             self.discovery_channel = None
             if self.discovery_enabled:
                 try:

@@ -113,7 +113,7 @@ class ConfigurationTests(unittest.TestCase):
                                             admin_keys=[], pairing_peers=[], auto_accept_keys=[],
                                             retry_seconds=3600, poll_seconds=21600, public_channel=None,
                                             public_cooldown_seconds=3600, public_flood_advert=True,
-                                            tcp_host=None, tcp_port=None)
+                                            tcp_host=None, tcp_port=None, auto_add_companions=True)
             transport.run.assert_awaited_once()
 
     def test_server_passes_tcp_companion_address_to_transport(self):
@@ -161,6 +161,24 @@ class ConfigurationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 initialize_config(str(path))
 
+    def test_companion_auto_add_defaults_on_and_can_be_disabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = write_config(directory)
+            self.assertTrue(initialize_config(str(path))["auto_add_companions"])
+            path.write_text(path.read_text().replace("type = serial", "type = serial\nauto_add_companions = false"))
+            self.assertFalse(initialize_config(str(path))["auto_add_companions"])
+            transport = MagicMock()
+            transport.run = AsyncMock()
+            with (
+                patch.object(sys, "argv", ["server.py", "--config", str(path)]),
+                patch("server.MeshCoreTransport", return_value=transport) as factory,
+                patch("server.initialize_database"),
+                patch("server.get_db_connection"),
+                patch("server.configure_peers"),
+            ):
+                server.main()
+            self.assertFalse(factory.call_args.kwargs["auto_add_companions"])
+
     def test_server_passes_discovery_setting_to_transport(self):
         with tempfile.TemporaryDirectory() as directory:
             path = write_config(directory)
@@ -179,7 +197,7 @@ class ConfigurationTests(unittest.TestCase):
                                             admin_keys=[], pairing_peers=[], auto_accept_keys=[],
                                             retry_seconds=3600, poll_seconds=21600, public_channel=None,
                                             public_cooldown_seconds=3600, public_flood_advert=True,
-                                            tcp_host=None, tcp_port=None)
+                                            tcp_host=None, tcp_port=None, auto_add_companions=True)
 
     def test_auto_accept_keys_must_be_pinned_pairing_peers(self):
         with tempfile.TemporaryDirectory() as directory:
